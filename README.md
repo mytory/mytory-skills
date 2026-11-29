@@ -32,7 +32,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 
 스킬 폴더의 스크립트와 참고 자료도 함께 설치됩니다. 스킬에서 사용하는 외부 도구와 API 인증은 각 `SKILL.md`의 안내에 따라 별도로 준비해야 합니다.
 
-## 📂 스킬 목록 (총 38개)
+## 📂 스킬 목록 (총 39개)
 
 <details>
 <summary><strong>🛠️ 개발 워크플로우</strong></summary>
@@ -118,12 +118,13 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 </details>
 
 <details>
-<summary><strong>📖 번역 / 전자책</strong></summary>
+<summary><strong>📖 번역 / 전자책 / 문서 변환</strong></summary>
 
 | 스킬 | 설명 |
 |------|------|
 | [translate-long-text](translate-long-text/) | 병렬 하위 에이전트로 긴 글(PDF/DOCX/EPUB/TXT/MD) 번역 |
 | [epub-for-ridi](epub-for-ridi/) | 리디북스용 EPUB 생성·검증·보정 — NCX 누락, 제목 위계, 왼쪽 정렬 (자작) |
+| [md-to-docx](md-to-docx/) | 한국어 md를 pandoc으로 docx 변환 — 뒤집힌 여는 따옴표 바로잡기, 목록 불릿·간격 정리, 기준 서식 파일, 그림·따옴표 점검 (자작) |
 
 </details>
 
