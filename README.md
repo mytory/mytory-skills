@@ -32,7 +32,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 
 스킬 폴더의 스크립트와 참고 자료도 함께 설치됩니다. 스킬에서 사용하는 외부 도구와 API 인증은 각 `SKILL.md`의 안내에 따라 별도로 준비해야 합니다.
 
-## 📂 스킬 목록 (총 39개)
+## 📂 스킬 목록 (총 40개)
 
 <details>
 <summary><strong>🛠️ 개발 워크플로우</strong></summary>
@@ -42,6 +42,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 | [open-code-review](open-code-review/) | `ocr` CLI로 Git 변경사항 AI 기반 코드 리뷰 수행 |
 | [open-code-review-delegate](open-code-review-delegate/) | OCR은 파일 선택·규칙 해석만, 리뷰는 호스트 에이전트가 직접 수행 |
 | [code-review](code-review/) | 코드 변경을 단계별로 검토 |
+| [mr-risk](mr-risk/) | MR·PR 위험도를 HIGH/LOW로 분류 — diff에서 근거를 먼저 뽑고, 사람이 볼 것과 에이전트 검증으로 넘길 것을 가름 (자작) |
 | [diagnosing-bugs](diagnosing-bugs/) | 버그와 성능 저하를 위한 재현 중심 진단 루프 |
 | [tdd](tdd/) | Red-Green-Refactor 루프를 통한 테스트 주도 개발 |
 | [prototype](prototype/) | 디자인 커밋 전 구체화를 위한 일회용 프로토타입 |
