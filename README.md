@@ -32,7 +32,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 
 스킬 폴더의 스크립트와 참고 자료도 함께 설치됩니다. 스킬에서 사용하는 외부 도구와 API 인증은 각 `SKILL.md`의 안내에 따라 별도로 준비해야 합니다.
 
-## 📂 스킬 목록 (총 40개)
+## 📂 스킬 목록 (총 41개)
 
 <details>
 <summary><strong>🛠️ 개발 워크플로우</strong></summary>
@@ -105,6 +105,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 |------|------|
 | [ctx-agent-history-search](ctx-agent-history-search/) | ctx로 로컬 코딩 에이전트 기록 검색 |
 | [obsidian-vault](obsidian-vault/) | Obsidian 볼트 노트 검색/생성/관리 |
+| [paper-search](paper-search/) | 학술 논문 찾기 — 범위·용도와 선정 기준을 먼저 정하고, 주제어 검색·반박 논문·원문 확인을 거쳐 기준과 확인 범위를 밝힌 목록으로 정리 (자작) |
 
 </details>
 
