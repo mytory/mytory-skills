@@ -14,7 +14,7 @@ description: MR·PR(또는 브랜치·커밋 묶음)의 위험도를 HIGH/LOW로
 
 LOW여도 에이전트 리뷰와 테스트는 그대로 합니다. 거기서 나온 지적은 고친 뒤 병합합니다.
 
-기준의 출처: Vercel "58% of PRs in our largest monorepo merge without human review"(2026-04-06).
+기준의 출처: Vercel "58% of PRs in our largest monorepo merge without human review"(2026-04-06). Vercel이 원문을 내려 [아카이브](https://web.archive.org/web/20260407074749/https://vercel.com/blog/58-percent-of-prs-in-our-largest-monorepo-merge-without-human-review)에만 남아 있다.
 
 ## 절차
 
