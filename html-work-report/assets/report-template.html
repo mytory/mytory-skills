@@ -36,6 +36,8 @@
   h2 + .lead { margin-top:0; }
   .lead { color:var(--muted); }
   code { background:var(--soft); padding:1px 6px; border-radius:4px; font:.9em var(--mono); }
+  pre.code-diff { margin:8px 0 0; padding:12px 14px; overflow-x:auto; border:1px solid var(--line); border-radius:6px; background:var(--soft); font:.85rem/1.55 var(--mono); }
+  pre.code-diff code { background:none; padding:0; font:inherit; }
   ul, ol { padding-left:1.3em; } li { margin:4px 0; }
 
   /* 머리말: 제목과 위험도 꼬리표 */
@@ -87,6 +89,7 @@
   details[open] > summary::before { transform:translateY(-75%) rotate(45deg); }
   summary:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
   details > :last-child { margin-bottom:16px; }
+  .entries > li > details { margin:8px 0 0; border-bottom:0; }
   @media (prefers-reduced-motion: reduce) { summary::before { transition:none; } }
 
   /* 이미지 크게 보기 */
@@ -141,12 +144,32 @@
 </ul>
 </section>
 
-<!-- 검토 안내: 검토자가 이 절과 완료 기준만 보고 다음 행동을 정할 수 있어야 한다. 접지 않는다. -->
+<!-- 영상: browser-repro-video 스킬로 찍은 전후 비교 또는 작동 시연 mp4. 영상을 고르지 않았으면 절 삭제. 상대 경로.
+     캡션이 영상에 박혀 있으면 <track>을 달지 않는다(겹침, file://에서는 막힘).
+     음성 설명을 입혔으면 -narrated.mp4를 주 영상으로 하고 "N문장, 합계 M초, 밀림 K초"를 설명에 적는다. -->
+<section id="video">
+<h2>영상</h2>
+<p class="lead">{{전후 비교: 무엇과 무엇을 같은 조작으로 비교했는지 / 작동 시연: 어떤 흐름을 보여 주는지. 캡션·음성 설명 유무.}} <code>videos/{{final-narrated.mp4}}</code></p>
+<div class="video-frame"><video id="report-video" controls preload="metadata" src="videos/{{final-narrated.mp4}}"></video></div>
+<ol class="entries chapters">
+<li><button type="button" class="video-seek" data-video-target="report-video" data-video-seek="0">0:00</button><button type="button" class="video-seek" data-video-target="report-video" data-video-seek="0">{{보여 주는 것 — 무엇을 측정·판정했는지까지}}</button></li>
+</ol>
+</section>
+
+<!-- 검토 안내: 검토자가 이 절과 완료 기준만 보고 다음 행동을 정할 수 있어야 한다. 접지 않는다.
+     중요하게 검토해야 하는 항목에는 전체 diff가 아니라 직접 봐야 하는 핵심 변경만 <details>로 접어 넣는다. -->
 <section id="review-guide">
 <h2>검토 안내</h2>
 <p class="lead">{{위험도를 그렇게 정한 이유 한두 문장. 예) 권한 검사 코드를 공용 필터로 옮겨 모든 관리 화면에 영향이 있다.}}</p>
 <ul class="entries">
-<li><p><code>{{src/path/File.java:120}}</code></p><p>{{직접 봐야 하는 이유. 예) 예외 시 권한 없음으로 처리하는 분기, 테스트로 다 못 덮음}}</p></li>
+<li>
+  <p><code>{{src/path/File.java:120}}</code></p>
+  <p>{{직접 봐야 하는 이유. 예) 예외 시 권한 없음으로 처리하는 분기, 테스트로 다 못 덮음}}</p>
+  <details>
+    <summary>핵심 코드 diff 보기 ({{N}}줄)</summary>
+    <pre class="code-diff"><code>{{전체가 아니라 이 항목에서 직접 검토해야 하는 핵심 diff 발췌}}</code></pre>
+  </details>
+</li>
 </ul>
 </section>
 
@@ -158,18 +181,6 @@
 <li><p class="entry-title"><span class="verdict ok">통과</span>{{완료 기준}}</p><p><span class="label">{{실행 기록 / 작동 영상 / 측정값 / 응답 JSON}}</span><a href="evidence/01-test.log">{{evidence/01-test.log}}</a> — {{한 줄 요지}}</p></li>
 <li><p class="entry-title"><span class="verdict warn">대기</span>남은 외부 작업</p><p>{{커밋·푸시, 이슈 코멘트, 전달 — 사용자 승인 필요}}</p></li>
 </ul>
-</section>
-
-<!-- 영상: browser-repro-video 스킬로 찍은 전후 비교 또는 작동 시연 mp4. 영상을 고르지 않았으면 절 삭제. 상대 경로.
-     캡션이 영상에 박혀 있으면 <track>을 달지 않는다(겹침, file://에서는 막힘).
-     음성 설명을 입혔으면 -narrated.mp4를 주 영상으로 하고 "N문장, 합계 M초, 밀림 K초"를 설명에 적는다. -->
-<section id="video">
-<h2>영상</h2>
-<p class="lead">{{전후 비교: 무엇과 무엇을 같은 조작으로 비교했는지 / 작동 시연: 어떤 흐름을 보여 주는지. 캡션·음성 설명 유무.}} <code>videos/{{final-narrated.mp4}}</code></p>
-<div class="video-frame"><video id="report-video" controls preload="metadata" src="videos/{{final-narrated.mp4}}"></video></div>
-<ol class="entries chapters">
-<li><button type="button" class="video-seek" data-video-target="report-video" data-video-seek="0">0:00</button><button type="button" class="video-seek" data-video-target="report-video" data-video-seek="0">{{보여 주는 것 — 무엇을 측정·판정했는지까지}}</button></li>
-</ol>
 </section>
 
 <!-- 요청 반영: 요청이 여러 건이거나 재보고일 때. 번호는 사용자가 준 순서 그대로. -->
