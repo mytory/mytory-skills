@@ -147,15 +147,15 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 
 | 출처 | 스킬 |
 |------|------|
-| [mattpocock/skills](https://github.com/mattpocock/skills) (21개, 원본 `4ae2317`) | caveman, code-review, codebase-design, diagnosing-bugs, domain-modeling, edit-article, grill-me, grill-with-docs, grilling, handoff, improve-codebase-architecture, obsidian-vault, prototype, request-refactor-plan, setup-matt-pocock-skills, tdd, to-spec, to-tickets, triage, writing-for-agents, zoom-out. 원본에서 사라진 기존 5개(caveman, edit-article, obsidian-vault, request-refactor-plan, zoom-out)는 이전 번역을 유지 |
-| [leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill) (원본 `f6b7657`) | design-taste-frontend |
+| [mattpocock/skills](https://github.com/mattpocock/skills) (21개, 원본 `c31e169`) | caveman, code-review, codebase-design, diagnosing-bugs, domain-modeling, edit-article, grill-me, grill-with-docs, grilling, handoff, improve-codebase-architecture, obsidian-vault, prototype, request-refactor-plan, setup-matt-pocock-skills, tdd, to-spec, to-tickets, triage, writing-for-agents, zoom-out. 원본에서 사라진 기존 5개(caveman, edit-article, obsidian-vault, request-refactor-plan, zoom-out)는 이전 번역을 유지 |
+| [leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill) (원본 `952435f`) | design-taste-frontend |
 | [Leonxlnx/imagegen-skills](https://github.com/Leonxlnx/imagegen-skills) (원본 `beb16b0`) | image-to-code (taste-skill에서 이동, 본문 변경 없음) |
-| [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) (원본 `edc992b`) | agent-browser |
-| [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) (원본 `1a2c79d`) | web-design-guidelines |
-| [anthropics/skills](https://github.com/anthropics/skills) (원본 `2c5958e`) | frontend-design |
-| [ctxrs/ctx](https://github.com/ctxrs/ctx) (원본 `33ba4645`) | ctx-agent-history-search (사용 목적에 맞춘 재구성) |
-| [alibaba/open-code-review](https://github.com/alibaba/open-code-review) (2개, 원본 `04deca6`) | open-code-review, open-code-review-delegate |
-| [deusyu/translate-book](https://github.com/deusyu/translate-book) (원본 `cf3862d`) | translate-long-text (TXT 처리 등 로컬 확장 유지) |
+| [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) (원본 `f5457ea`) | agent-browser |
+| [vercel-labs/agent-skills](https://github.com/vercel-labs/agent-skills) (원본 `5a37a63`) | web-design-guidelines |
+| [anthropics/skills](https://github.com/anthropics/skills) (원본 `c82f95b`) | frontend-design |
+| [ctxrs/ctx](https://github.com/ctxrs/ctx) (원본 `af8d8239`) | ctx-agent-history-search (사용 목적에 맞춘 재구성) |
+| [alibaba/open-code-review](https://github.com/alibaba/open-code-review) (2개, 원본 `22cfc24`) | open-code-review, open-code-review-delegate |
+| [deusyu/translate-book](https://github.com/deusyu/translate-book) (원본 `65d2cc6`) | translate-long-text (TXT 처리 등 로컬 확장 유지) |
 
 `image-to-code`의 원본은 `taste-skill`에서 `Leonxlnx/imagegen-skills`로 이동했습니다. `design-taste-frontend`는 원본 2.5.0부터 회사·제품 웹사이트 중심으로 다시 만들어져 v2의 앱 화면(대시보드·관리 화면) 경로와 방향 추첨 스크립트가 빠졌습니다.
 

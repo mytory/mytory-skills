@@ -9,7 +9,7 @@ description: 프로젝트의 도메인 모델을 만들고 정교화합니다. �
 
 ## 파일 구조
 
-대부분의 저장소에는 컨텍스트가 하나 있습니다.
+대부분의 저장소에는 DDD 의미의 [바운디드 컨텍스트(bounded context)](https://martinfowler.com/bliki/BoundedContext.html)가 하나 있습니다.
 
 ```
 /

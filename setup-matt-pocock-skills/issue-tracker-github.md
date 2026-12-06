@@ -45,6 +45,6 @@ GitHub 이슈를 만드세요.
 - **지도**: `wayfinder:map` 라벨이 달린 단일 이슈. Notes / Decisions-so-far / Fog 본문을 담습니다. `gh issue create --label wayfinder:map`.
 - **하위 티켓**: 지도에 GitHub 하위 이슈로 연결한 이슈 (**하위 이슈 연결** 참고). 하위 이슈 기능이 없으면 지도 본문의 작업 목록에 추가하고 하위 이슈 본문 맨 위에 `Part of #<map>`를 적으세요. 라벨은 `wayfinder:<type>` (`research`/`prototype`/`grilling`/`task`)입니다. 작업을 선점하면 담당 개발자에게 할당합니다.
 - **차단 관계**: 관례의 **차단 관계**를 참고하세요.
-- **다음 작업 조회**: 지도에 속한 열린 하위 이슈를 나열합니다 (`gh issue list --state open`, 지도의 하위 이슈나 작업 목록으로 범위 지정). 열린 차단 이슈가 있거나 (**열린 차단 이슈 수 세기** 참고, 또는 `Blocked by` 행의 열린 이슈) 담당자가 있는 이슈를 제외합니다. 지도에 먼저 나온 이슈를 선택합니다.
+- **다음 작업 조회**: 지도에 속한 열린 하위 이슈 중 담당자와 열린 차단 이슈가 없는 항목을 지도 순서대로 나열하고, 첫 번째 이슈를 선택합니다. `gh api --paginate repos/{owner}/{repo}/issues/<map>/sub_issues --jq '.[] | select(.state == "open" and (.assignees | length) == 0 and .issue_dependencies_summary.blocked_by == 0) | "#\(.number) \(.title)"'`. 하위 이슈 기능이 없으면 지도 본문의 작업 목록에서 하위 이슈를 읽고, 담당자가 있거나 `Blocked by` 행에 열린 이슈가 있는 항목을 제외합니다.
 - **작업 선점**: 세션의 첫 쓰기 작업으로 `gh issue edit <n> --add-assignee @me`를 실행합니다.
 - **해결**: `gh issue comment <n> --body "<answer>"`, `gh issue close <n>` 순으로 실행한 뒤 지도의 Decisions-so-far에 맥락 요약과 링크를 덧붙입니다.

@@ -1,10 +1,11 @@
 ---
 name: open-code-review-delegate
 description: >
-  open-code-review(OCR)의 위임(delegation) 모드입니다. OCR이 LLM 엔드포인트를 호출하는
-  대신, 호스트 에이전트가 자체 LLM 능력을 사용해 코드 리뷰를 직접 수행하도록 지시합니다.
-  OCR은 파일 선택과 규칙 해석 같은 결정적(deterministic) 엔지니어링에만 사용합니다.
-  호스트 에이전트가 자체 LLM 기능으로 리뷰를 주도해야 할 때 사용합니다.
+  호스트 에이전트 모델로 워크스페이스 변경사항, PR, 커밋, 브랜치 비교를 리뷰합니다.
+  OCR CLI가 파일 선택과 규칙 해석을 맡고, 호스트가 결함을 리뷰하며 사용자나 호출자에게
+  영향을 주는 변경을 설명합니다. OCR용 별도 API 키가 없거나 기존 코딩 에이전트 구독·모델
+  설정을 재사용하려는 경우 사용하세요. OCR 자체 모델 제공자로 전체 네이티브 파이프라인을
+  돌리려면 open-code-review를 선택하세요.
 license: Apache-2.0
 compatibility: >
   `ocr` CLI 설치 필요(`npm install -g @alibaba-group/open-code-review` 또는 GitHub
@@ -18,15 +19,17 @@ metadata:
 
 # Open Code Review — 위임 모드
 
-OCR이 결정적 엔지니어링(파일 필터링, 규칙 해석)을 제공하고, 호스트 에이전트가 자체 지능과 도구로 실제 리뷰를 수행하는 AI 코드 리뷰 스킬입니다.
-
 ## 워크플로우
 
 ### 1단계: Preview — 무엇을 리뷰할지 결정
 
+OCR 제공자 설정과 `ocr llm test`는 건너뛰세요. 호스트 에이전트의 인증·사용량 제한·비용은 그대로 적용됩니다.
+
 ```bash
-ocr delegate preview --format json [--from <ref> --to <ref>] [--commit <hash>] [--exclude <patterns>]
+ocr delegate preview --format json [--from <ref> [--to <ref>]] [--commit <hash>] [--exclude <patterns>]
 ```
+
+`--from`만 주고 `--to`를 생략하면 두 delegate 하위 명령 모두 기본 대상이 `HEAD`가 됩니다. 범위(range) 리뷰는 merge-base와 대상 커밋을 비교하며 스테이징·언스테이징·추적되지 않은 변경사항을 제외합니다. 워크스페이스 모드에서는 범위/커밋 플래그를 생략하며, 범위 플래그와 커밋 플래그는 함께 쓸 수 없습니다.
 
 출력 내용:
 - **mode** (workspace / range / commit)
@@ -40,15 +43,18 @@ ocr delegate preview --format json [--from <ref> --to <ref>] [--commit <hash>] [
 |----------|---------|
 | 워크스페이스 변경사항 | `ocr delegate preview` |
 | 브랜치 비교 | `ocr delegate preview --from main --to feature` |
+| main 대비 현재 브랜치 | `ocr delegate preview --from main` |
 | 단일 커밋 | `ocr delegate preview -c abc123` |
 
 ### 2단계: 파일별 규칙 가져오기
 
 ```bash
-ocr delegate rule --format json <path1> <path2> ...
+ocr delegate rule --format json [--from <ref> [--to <ref>]] [--commit <hash>] <path1> <path2> ...
 ```
 
 1단계에서 얻은 리뷰 가능한 파일 경로를 전달합니다. 출력은 규칙 내용별로 그룹화되므로, 같은 규칙을 공유하는 파일은 하나의 그룹 아래에 모여 중복이 사라집니다.
+
+1단계와 같은 범위 또는 커밋 플래그를 전달해 동일한 대상 기준으로 규칙을 해석하세요. 예: `ocr delegate preview --from main`과 `ocr delegate rule --from main --format json <path...>`를 짝지어 실행합니다.
 
 ### 3단계: diff 가져오기
 
@@ -103,6 +109,10 @@ Git이 종료 코드 0으로 끝나면 파일 전체를 나누어 읽고 리뷰�
 
 변경 규모가 크면 공유 규칙과 diff 크기를 기준으로 묶어 제한된 배치 단위로 리뷰합니다. 첫 번째 고심각도 이슈를 발견했다고 멈추지 마세요.
 
+각 diff를 읽으면서 기존 호출자나 사용자 워크플로우 중 동작이 달라지는 부분이 있는지 확인하세요. 같은 근거를 재사용하되, 구체적인 전후 시나리오를 확인하는 데 도움이 될 때만 호출자·계약·테스트를 추적합니다. 3단계에서 선택한 양쪽을 비교합니다(워크스페이스 모드의 새 쪽은 현재 작업 트리). diff를 리뷰하면서 동작 변화를 평가하되 `ocr review --analysis`를 실행하거나 `ocr delegate`에 `--analysis`를 넘기지 마세요.
+
+리뷰할 새 줄이 없더라도 삭제된 인터페이스가 중요할 수 있습니다. preview가 파일을 단순히 `deleted`로 제외했다면 필요 시 이전 쪽을 컨텍스트로 참고하되 리뷰 완료 수에는 포함하지 마세요. 근거를 추적할 때 다른 제외 규칙은 모두 준수합니다.
+
 ### 5단계: 출력 형식
 
 각 코멘트는 다음 구조를 따라야 합니다:
@@ -118,6 +128,8 @@ Git이 종료 코드 0으로 끝나면 파일 전체를 나누어 읽고 리뷰�
 
 ### 6단계: 분류 및 보고
 
+리뷰 모드가 위임(delegation)임을 명시하세요.
+
 보고하기 전에 preview한 모든 파일이 처리되었는지 확인합니다. 요약에 `total_files`, `reviewed_files`, `skipped_files`, `coverage_rate`를 포함하세요. 건너뛴 파일은 반드시 사유를 포함해야 합니다.
 
 발견 사항을 심각도별로 그룹화합니다:
@@ -127,6 +139,8 @@ Git이 종료 코드 0으로 끝나면 파일 전체를 나누어 읽고 리뷰�
 - **Low**: 스타일 지적, 사소한 제안 — 명확히 가치가 있을 때만 보고
 
 오탐 가능성이 높은 항목은 조용히 버립니다.
+
+의도적인 변경이고 결함이 없더라도 중요한 동작 변화가 있다면 보고하세요. 영향받는 워크플로우, 이전 동작과 현재 동작을 적고 근거 위치를 인용합니다(예: 공개 옵션 제거로 이를 넘기는 스크립트가 깨질 수 있음). 이 영향 설명은 심각도별 지적 사항 및 파일 커버리지와 구분하되, 어떤 지적의 원인을 설명하는 경우라면 해당 지적에 한 번만 적습니다. 중요한 불확실성은 조건을 명시하고, 보고할 구체적 변화가 없으면 영향 섹션을 생략하세요.
 
 ### 7단계: 수정 (선택)
 
@@ -147,7 +161,7 @@ Git이 종료 코드 0으로 끝나면 파일 전체를 나누어 읽고 리뷰�
 | 플래그 | 설명 |
 |------|-------------|
 | `--from <ref>` | range 모드의 소스 ref |
-| `--to <ref>` | range 모드의 대상 ref |
+| `--to <ref>` | range 모드의 대상 ref; 두 하위 명령 모두 `--from`을 주면 기본값 `HEAD` |
 | `-c, --commit <hash>` | 단일 커밋 모드 |
 | `--repo <path>` | 저장소 루트 (기본값: 현재 디렉토리) |
 | `--rule <path>` | 사용자 정의 rule.json 경로 |
@@ -158,7 +172,7 @@ Git이 종료 코드 0으로 끝나면 파일 전체를 나누어 읽고 리뷰�
 
 ## 주의사항
 
-- **OCR 측에는 LLM이 필요 없음** — 위임 모드는 절대 LLM을 호출하지 않습니다. 모든 지능은 호스트 에이전트에서 나옵니다.
+- **호스트 주도 분석** — 위임 모드에서는 OCR의 네이티브 리뷰 에이전트, 위치 지정(positioning), 리플렉션 모듈이 실행되지 않습니다.
 - **규칙은 그룹화됨** — 같은 규칙을 공유하는 파일은 출력에서 함께 그룹화됩니다. 호출당 경로 수에는 제한이 없으며, 변경 규모가 크면 리뷰 진행에 맞춰 배치별로 규칙을 가져오세요.
 - **작업 디렉토리가 중요** — `ocr delegate`는 현재 디렉토리의 Git 저장소에서 작동합니다. `--repo /path`로 재정의할 수 있습니다.
 - **워크스페이스 모드의 추적되지 않은 파일** — `preview`는 추적되지 않은 파일도 포함합니다. 이런 파일은 `git diff` 대신 파일을 직접 읽으세요.
@@ -183,6 +197,8 @@ Git이 종료 코드 0으로 끝나면 파일 전체를 나누어 읽고 리뷰�
    직접 읽으세요.
 
 ### CLI 버전 호환성 문제 해결
+
+OCR 명령이 `command not found`로 실패하면 환경이 허용하는 경우 `npm install -g @alibaba-group/open-code-review`로 CLI를 설치한 뒤 같은 명령을 다시 실행하세요. 설치가 허용되지 않으면 사전 요구사항을 설명하고 멈추세요. `ocr review`로 대체하거나 API 키를 요구하지 마세요.
 
 `--format` 플래그는 `ocr` v1.9.0 이상에서 사용할 수 있습니다. 스킬과 설치된 CLI는
 독립적으로 업데이트될 수 있습니다. `--format json`을 사용한 `preview` 또는 `rule`

@@ -39,8 +39,9 @@ agent-browser skills get slack             # Slack 워크스페이스 자동화
 agent-browser skills get dogfood           # 탐색적 테스트 / QA / 버그 헌트
 agent-browser skills get derive-client     # HAR을 기록해 사이트용 독립 실행형 API 클라이언트 생성
 agent-browser skills get webmcp-gen        # 페이지용 WebMCP 도구를 만들고 검증
+agent-browser skills get modern-web-guidance  # Modern Web Guidance를 적용한 뒤 페이지 검증
 agent-browser skills get vercel-sandbox    # Vercel Sandbox 마이크로VM 내부의 agent-browser
-agent-browser skills get protected-vercel-deployments  # 보호된 Vercel 배포에 접근
+agent-browser skills get vercel            # 보호된 Vercel 배포 및 기능 플래그 재정의
 agent-browser skills get agentcore         # AWS Bedrock AgentCore 클라우드 브라우저
 ```
 

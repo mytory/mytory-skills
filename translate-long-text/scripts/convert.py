@@ -6,8 +6,8 @@ Combines the original steps 1-2 into a single script.
 
 Markdown input (.md/.markdown) skips Calibre entirely. Use it for PDFs that
 Calibre's coordinate-heuristic reflow mangles (formulas, tables, multi-column
-layouts): extract them with a layout-aware parser such as MinerU or Marker
-first, then pass the resulting Markdown here.
+layouts): extract them with a layout-aware parser such as MinerU, Marker or
+docling first, then pass the resulting Markdown here.
 """
 
 import os
@@ -20,35 +20,40 @@ import argparse
 import base64
 import binascii
 import bisect
+import errno
 import glob
 import hashlib
 import html
 import json
 import re
+import stat
+import unicodedata
 import urllib.parse
+from collections import namedtuple
+from html.parser import HTMLParser
 
-from manifest import create_manifest, file_hash
+from manifest import chunk_file_name, create_manifest, file_hash, list_chunk_files, nth_chunk_id
+
+if os.name == "nt":
+    sys.exit("translate-book runs on macOS and Linux only. "
+             "On Windows, run it in WSL (Windows Subsystem for Linux).")
 
 
-def find_calibre_convert():
-    """Find ebook-convert command from Calibre installation"""
-    possible_paths = [
-        "/Applications/calibre.app/Contents/MacOS/ebook-convert",
-        "/usr/bin/ebook-convert",
-        "/usr/local/bin/ebook-convert",
-        "ebook-convert"  # If in PATH
-    ]
+from calibre_runner import CalibreProblem, TimedOut, find_calibre_convert, run_tree
 
-    for path in possible_paths:
-        try:
-            result = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=10)
-            if result.returncode == 0:
-                print(f"Found Calibre ebook-convert: {path}")
-                return path
-        except (FileNotFoundError, subprocess.TimeoutExpired):
-            continue
 
-    return None
+def require_calibre():
+    """find_calibre_convert(), or exit 1 saying whether Calibre is missing or does not run."""
+    try:
+        calibre_path = find_calibre_convert()
+    except CalibreProblem as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+    if not calibre_path:
+        print("Error: Calibre ebook-convert not found")
+        print("Please install Calibre: https://calibre-ebook.com/")
+        sys.exit(1)
+    return calibre_path
 
 
 def convert_to_htmlz(input_file, htmlz_file, calibre_path):
@@ -56,7 +61,7 @@ def convert_to_htmlz(input_file, htmlz_file, calibre_path):
     try:
         print(f"Converting {input_file} to HTMLZ...")
         cmd = [calibre_path, input_file, htmlz_file]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        result = run_tree(cmd, 600)
 
         if result.returncode == 0:
             file_size = os.path.getsize(htmlz_file)
@@ -65,7 +70,7 @@ def convert_to_htmlz(input_file, htmlz_file, calibre_path):
         else:
             print(f"HTMLZ conversion failed: {result.stderr}")
             return False
-    except subprocess.TimeoutExpired:
+    except TimedOut:
         print("HTMLZ conversion timed out")
         return False
     except Exception as e:
@@ -124,6 +129,21 @@ def extract_metadata_from_htmlz(extract_dir):
         return {}
 
 
+def _html_title(html_file):
+    """The <title> of an HTML file, or None. Calibre copies the book title there."""
+    try:
+        with open(html_file, 'r', encoding='utf-8', errors='replace') as f:
+            head = f.read(65536)
+    except OSError:
+        return None
+    match = re.search(r'<title[^>]*>(.*?)</title>', head, re.IGNORECASE | re.DOTALL)
+    if not match:
+        return None
+    import html as html_lib
+    title = html_lib.unescape(re.sub(r'\s+', ' ', match.group(1))).strip()
+    return title or None
+
+
 def extract_htmlz(htmlz_file, temp_dir):
     """Extract HTMLZ file and return paths to HTML and images"""
     try:
@@ -159,17 +179,120 @@ def extract_htmlz(htmlz_file, temp_dir):
         return None, None
 
 
-def build_temp_dir(input_file, temp_root=None):
-    """Return the working directory path for an input file.
+# The temp dir path appears in every shell command of SKILL.md, so it may only
+# hold ASCII letters, digits and `._-/` plus non-ASCII letters, digits and
+# combining marks: none of them is shell or glob syntax in sh, bash or zsh, and
+# non-ASCII characters are bytes >= 0x80, which no shell treats specially.
+TEMP_STEM_MAX_BYTES = 160
 
-    Default is the historical cwd-local {book_name}_temp/. When temp_root is
-    provided, only the root changes; the leaf directory name stays compatible.
+
+def _is_variation_selector(ch):
+    cp = ord(ch)
+    return 0xFE00 <= cp <= 0xFE0F or 0xE0100 <= cp <= 0xE01EF or 0x180B <= cp <= 0x180F
+
+
+def safe_temp_stem(name):
+    """Turn a file name stem into the stem of a shell-safe temp dir name.
+
+    After NFKC (full-width punctuation folds to ASCII and is then replaced),
+    keeps ASCII letters, digits and `._-`, non-ASCII letters and digits, and a
+    combining mark only right after a kept letter, digit or mark. Enclosing
+    marks and variation selectors are dropped; every other character becomes
+    `_`. Runs of `_` collapse, `_.-` go from both ends, and the result is cut
+    at a character boundary to TEMP_STEM_MAX_BYTES of UTF-8. 'book' if empty.
     """
-    base_name = os.path.splitext(os.path.basename(input_file))[0]
-    leaf = f"{base_name}_temp"
+    out = []
+    after_word = False
+    for ch in unicodedata.normalize('NFKC', name):
+        if ch.isascii():
+            keep = ch.isalnum() or ch in '._-'
+            out.append(ch if keep else '_')
+            after_word = ch.isalnum()
+            continue
+        category = unicodedata.category(ch)
+        if category == 'Me' or _is_variation_selector(ch):
+            continue
+        if category[0] in 'LN' or (category in ('Mn', 'Mc') and after_word):
+            out.append(ch)
+            after_word = True
+        else:
+            out.append('_')
+            after_word = False
+    stem = re.sub(r'_+', '_', ''.join(out)).strip('_.-')
+    size = 0
+    for i, ch in enumerate(stem):
+        size += len(ch.encode('utf-8'))
+        if size > TEMP_STEM_MAX_BYTES:
+            stem = stem[:i].rstrip('_.-')
+            break
+    return stem or 'book'
+
+
+def build_temp_dir(input_file, temp_root=None):
+    """Return the working directory path for an input file: <temp_root>/<safe stem>_temp.
+
+    Pure: looks at no file. Without temp_root the path is relative to the cwd.
+    """
+    stem = os.path.splitext(os.path.basename(input_file))[0]
+    leaf = f"{safe_temp_stem(stem)}_temp"
     if temp_root:
         return os.path.join(temp_root, leaf)
     return leaf
+
+
+def legacy_temp_dir(input_file, temp_root=None):
+    """The temp dir path versions up to 1.x used: the raw file name stem plus _temp."""
+    leaf = os.path.splitext(os.path.basename(input_file))[0] + "_temp"
+    return os.path.join(temp_root, leaf) if temp_root else leaf
+
+
+def _is_safe_path_char(ch):
+    if ch.isascii():
+        return ch.isalnum() or ch in '._-'
+    category = unicodedata.category(ch)
+    return (category[0] in 'LN' or category in ('Mn', 'Mc')) and not _is_variation_selector(ch)
+
+
+def validate_temp_root(temp_root):
+    """Return temp_root with `~` expanded and trailing slashes removed.
+
+    Every `/`-separated segment must consist of the characters a temp dir
+    name may hold, must not be `.` or `..`, and must not start with `-`, so
+    the path is safe in a shell command and is never read as an option. The
+    path is checked, not rewritten. Raises ValueError naming the first bad
+    segment; an existing path must be a directory.
+    """
+    root = os.path.expanduser(temp_root)
+    if '\\' in root:
+        raise ValueError(f"temp_root {temp_root!r} contains a backslash; use / between directories")
+    body = root[1:] if root.startswith('/') else root
+    body = body.rstrip('/')
+    if not body:
+        raise ValueError(f"temp_root {temp_root!r} names no directory")
+    for segment in body.split('/'):
+        problem = None
+        if not segment:
+            problem = "is empty (two slashes in a row)"
+        elif segment in ('.', '..'):
+            problem = "is . or .., which is not allowed"
+        elif segment.startswith('-'):
+            problem = "starts with -, which a command would read as an option"
+        elif unicodedata.category(segment[0]).startswith('M'):
+            problem = "starts with a combining mark, which belongs after a letter or digit"
+        elif not all(_is_safe_path_char(ch) for ch in segment):
+            problem = ("has characters other than letters, digits, '.', '_' and '-', "
+                       "such as a space or punctuation")
+        if problem:
+            raise ValueError(
+                f"temp_root {temp_root!r}: the part {segment!r} {problem}. The temp directory "
+                f"path goes into shell commands, so choose a directory whose path has only "
+                f"letters, digits, '.', '_', '-' and '/', or leave temp_root out to use the "
+                f"current directory."
+            )
+    root = ('/' if root.startswith('/') else '') + body
+    if os.path.exists(root) and not os.path.isdir(root):
+        raise ValueError(f"temp_root {root!r} exists but is not a directory")
+    return root
 
 
 SOURCE_FINGERPRINT_FILE = "source_fingerprint.json"
@@ -186,6 +309,18 @@ _SOURCE_CACHE_MARKERS = (
 )
 
 
+class TempDirError(Exception):
+    """The temp dir cannot be used for this run; the message says why and what to do."""
+
+
+class UnreadableFingerprint(Exception):
+    """source_fingerprint.json is there but is not a record translate-book wrote."""
+
+
+class SourceChanged(Exception):
+    """The book file's bytes differ from the ones this run identified."""
+
+
 def source_fingerprint(input_file):
     """Stable identity of the exact source bytes being converted."""
     return {
@@ -195,23 +330,317 @@ def source_fingerprint(input_file):
     }
 
 
+_FINGERPRINT_VERSION = 2
+_FINGERPRINT_KEYS = {"version", "path", "size", "sha256", "parser", "target_lang"}
+# What versions before 2 wrote; they converted without a parser and kept the
+# target language in config.txt only.
+_OLDER_FINGERPRINT_KEYS = {"path", "size", "sha256"}
+
+
+def run_identity(input_file, target_lang, parser=None):
+    """What a temp dir's chunks and translations are derived from.
+
+    The source bytes, the parser, which shapes the Markdown, and the target
+    language of the translations. Stored as source_fingerprint.json.
+    """
+    identity = {"version": _FINGERPRINT_VERSION}
+    identity.update(source_fingerprint(input_file))
+    identity.update(parser=parser, target_lang=target_lang)
+    return identity
+
+
+class Own:
+    """A file or directory this run wrote, created or read, held open until close().
+
+    While it is open its inode cannot pass to another file, so a file found
+    later with that inode is this one. data is the bytes this run wrote or
+    read; None for a directory.
+    """
+
+    def __init__(self, fd, data=None):
+        self._fd, self.data = fd, data
+
+    def fileno(self):
+        return self._fd
+
+    def is_this(self, found):
+        """Whether the os.stat_result found is of this file or directory."""
+        return self._fd is not None and os.path.samestat(found, os.fstat(self._fd))
+
+    def unchanged(self):
+        """Whether the file still holds data, read through the descriptor."""
+        return self._fd is not None and os.pread(self._fd, len(self.data) + 1, 0) == self.data
+
+    def close(self):
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
+
+    __del__ = close
+
+
+def _fingerprint_bytes(fingerprint):
+    return (json.dumps(fingerprint, indent=2, sort_keys=True) + '\n').encode('utf-8')
+
+
 def _write_source_fingerprint(temp_dir, fingerprint):
+    """Write the fingerprint; return the file written as an Own."""
     os.makedirs(temp_dir, exist_ok=True)
+    data = _fingerprint_bytes(fingerprint)
+    fd, tmp = tempfile.mkstemp(dir=temp_dir, prefix='.fingerprint.', suffix='.tmp')
+    written = Own(fd, data)
+    try:
+        with open(fd, 'wb', closefd=False) as f:
+            f.write(data)
+        os.replace(tmp, os.path.join(temp_dir, SOURCE_FINGERPRINT_FILE))
+    except BaseException:
+        _remove_own_file(tmp, written, same_bytes=False)
+        written.close()
+        raise
+    return written
+
+
+def _claim_temp_dir(temp_dir, identity):
+    """Write the identity into a temp dir that has none.
+
+    Returns the file written as an Own, or None if a fingerprint appeared meanwhile."""
     path = os.path.join(temp_dir, SOURCE_FINGERPRINT_FILE)
-    with open(path, 'w', encoding='utf-8') as f:
-        json.dump(fingerprint, f, indent=2, sort_keys=True)
-        f.write('\n')
+    data = _fingerprint_bytes(identity)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o644)
+    except FileExistsError:
+        return None
+    try:
+        with open(fd, 'wb', closefd=False) as f:
+            f.write(data)
+    except BaseException:
+        os.close(fd)
+        raise
+    return Own(fd, data)
+
+
+def _make_temp_dir(temp_dir):
+    """Create temp_dir; return it as an Own if this call created it, None if it was there."""
+    os.makedirs(os.path.dirname(temp_dir) or '.', exist_ok=True)
+    try:
+        os.mkdir(temp_dir)
+    except FileExistsError:
+        return None
+    return Own(os.open(temp_dir, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)))
+
+
+def _aside(path):
+    """A name in path's directory that no one else uses, to move path to before checking it."""
+    return os.path.join(os.path.dirname(path) or '.', f".translate-book-{os.urandom(8).hex()}.removing")
+
+
+def _put_back(aside, path, why="changed while this run was checking it"):
+    """Move aside back to path, never over something that appeared at path meanwhile; return whether it did."""
+    try:
+        if os.path.isdir(aside) and not os.path.islink(aside):
+            if os.path.lexists(path):
+                raise FileExistsError(path)
+            os.rename(aside, path)
+        else:
+            os.link(aside, path, follow_symlinks=False)
+            os.unlink(aside)
+    except OSError:
+        print(f"Warning: {path} {why}. What was there is now {aside}; if it is yours, rename it back.")
+        return False
+    return True
+
+
+def _remove_own_file(path, own, same_bytes=True):
+    """Remove path if it is still the file own holds; return whether it was.
+
+    With same_bytes, the file must also still hold own's bytes. Nothing at
+    path is opened, so a FIFO or device put there neither blocks nor changes:
+    the file is compared by inode, and its bytes are read through own's
+    descriptor. path is moved to a name of this run's own in the same
+    directory before the last check, so that the file checked is the file
+    removed; anything else is moved back, and so is the file if it cannot be
+    removed. If it can be neither removed nor moved back, a warning says
+    where it is and the OSError of the removal is raised.
+    """
+    try:
+        if not own.is_this(os.lstat(path)):
+            return False
+    except OSError:
+        return False
+    aside = _aside(path)
+    try:
+        os.rename(path, aside)
+    except OSError:
+        return False
+    try:
+        found = os.lstat(aside)
+        is_own = stat.S_ISREG(found.st_mode) and own.is_this(found) and (not same_bytes or own.unchanged())
+    except OSError:
+        is_own = False
+    if not is_own:
+        _put_back(aside, path)
+        return False
+    try:
+        os.unlink(aside)
+    except OSError as e:
+        if not _put_back(aside, path, f"could not be removed ({e.strerror})"):
+            raise
+        return False
+    return True
+
+
+def _remove_own_dir(path, own):
+    """Remove path if it is still the directory own holds and is empty; return whether it was."""
+    try:
+        if not own.is_this(os.lstat(path)):
+            return False
+    except OSError:
+        return False
+    aside = _aside(path)
+    try:
+        os.rename(path, aside)
+    except OSError:
+        return False
+    try:
+        found = os.lstat(aside)
+        if stat.S_ISDIR(found.st_mode) and own.is_this(found):
+            os.rmdir(aside)
+            return True
+    except OSError:
+        pass
+    _put_back(aside, path)
+    return False
+
+
+def _empty_own_dir(fd):
+    """Remove everything inside the directory open as fd, through fd.
+
+    Only what is inside that directory goes, whatever path leads to it now."""
+    for name in os.listdir(fd):
+        try:
+            if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                sub_fd = os.open(
+                    name,
+                    os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0),
+                    dir_fd=fd,
+                )
+                try:
+                    _empty_own_dir(sub_fd)
+                finally:
+                    os.close(sub_fd)
+                os.rmdir(name, dir_fd=fd)
+            else:
+                os.unlink(name, dir_fd=fd)
+        except OSError:
+            pass
+
+
+class OwnDir:
+    """A directory this run created for files of its own, held open from the start.
+
+    remove() empties it through that descriptor and removes it only if path
+    still leads to it, so a directory put at path meanwhile is left as it is.
+    """
+
+    def __init__(self, path):
+        changed = OSError(f"{path} changed right after this run created it; it was left as it is")
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0))
+        except OSError:
+            raise changed from None
+        self.path, self._own = path, Own(fd)
+        try:
+            if os.listdir(fd):
+                raise changed
+        except BaseException:
+            self._own.close()
+            raise
+
+    @classmethod
+    def make(cls, path):
+        """Create the directory path; raises FileExistsError if anything is there."""
+        os.mkdir(path)
+        return cls(path)
+
+    @classmethod
+    def make_temp(cls, prefix, dir=None):
+        """Create a new directory in dir, or in tempfile's directory."""
+        return cls(tempfile.mkdtemp(prefix=prefix, dir=dir))
+
+    def fileno(self):
+        return self._own.fileno()
+
+    def make_dir(self, name):
+        """Create the directory name inside this one; return its path."""
+        os.mkdir(name, dir_fd=self.fileno())
+        return os.path.join(self.path, name)
+
+    def remove(self):
+        if self._own.fileno() is None:
+            return
+        try:
+            _empty_own_dir(self._own.fileno())
+            if not _remove_own_dir(self.path, self._own) and os.path.lexists(self.path):
+                print(f"Warning: {self.path} was left as it is: it is no longer the empty directory "
+                      f"this run created. Remove it once you have checked what is in it.")
+        finally:
+            self._own.close()
+
+
+def _fingerprint_problem(data):
+    """Why data is not a fingerprint translate-book wrote, or None.
+
+    Every field must be there with its type, so a partial record never passes
+    for a complete one."""
+    if not isinstance(data, dict):
+        return "it does not hold a JSON object"
+    if "version" in data:
+        if type(data["version"]) is not int or data["version"] != _FINGERPRINT_VERSION:
+            return f"its version {data['version']!r} is not {_FINGERPRINT_VERSION}"
+        expected = _FINGERPRINT_KEYS
+    else:
+        expected = _OLDER_FINGERPRINT_KEYS
+    if set(data) != expected:
+        return f"its keys are {', '.join(sorted(data)) or 'none'}, not {', '.join(sorted(expected))}"
+    if not isinstance(data["path"], str) or not data["path"]:
+        return "its path is not a file path"
+    if type(data["size"]) is not int or data["size"] < 0:
+        return "its size is not a number of bytes"
+    if not isinstance(data["sha256"], str) or not re.fullmatch(r'[0-9a-f]{64}', data["sha256"]):
+        return "its sha256 is not 64 lowercase hex digits"
+    if expected is _OLDER_FINGERPRINT_KEYS:
+        return None
+    if data["parser"] is not None and not (isinstance(data["parser"], str) and data["parser"] in PARSERS):
+        return f"its parser {data['parser']!r} is not one of {', '.join(PARSERS)} or null"
+    try:
+        if normalize_target_lang(data["target_lang"]) != data["target_lang"]:
+            raise ValueError
+    except ValueError:
+        return f"its target_lang {data['target_lang']!r} is not a language code"
+    return None
 
 
 def _load_source_fingerprint(temp_dir):
+    """The identity recorded in temp_dir, or None when it records none.
+
+    Raises UnreadableFingerprint when the file is there but cannot be read or
+    is not a record translate-book wrote: a damaged record must not pass for
+    the missing one of a temp dir made before fingerprints existed.
+    """
     path = os.path.join(temp_dir, SOURCE_FINGERPRINT_FILE)
-    if not os.path.exists(path):
+    if not os.path.lexists(path):
         return None
+    if os.path.islink(path):
+        raise UnreadableFingerprint("it is a symlink")
     try:
         with open(path, 'r', encoding='utf-8') as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError):
-        return None
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        raise UnreadableFingerprint(str(e)) from None
+    problem = _fingerprint_problem(data)
+    if problem:
+        raise UnreadableFingerprint(problem)
+    return data
 
 
 def _has_reusable_source_cache(temp_dir):
@@ -221,61 +650,335 @@ def _has_reusable_source_cache(temp_dir):
         if os.path.exists(os.path.join(temp_dir, name)):
             return True
     for pattern in ('chunk*.md', 'output_chunk*.md'):
-        if glob.glob(os.path.join(temp_dir, pattern)):
+        if glob.glob(os.path.join(glob.escape(temp_dir), pattern)):
             return True
     return False
 
 
-def check_source_cache(temp_dir, current_fingerprint):
-    """Compare the temp dir's cached source identity against the current input.
+def _config_values(temp_dir):
+    """config.txt as a dict; empty when it is missing or unreadable."""
+    values = {}
+    try:
+        with open(os.path.join(temp_dir, "config.txt"), 'r', encoding='utf-8') as f:
+            for line in f:
+                line = line.rstrip('\r\n')
+                if '=' in line and not line.lstrip().startswith('#'):
+                    key, value = line.split('=', 1)
+                    values[key.strip()] = value
+    except (OSError, UnicodeDecodeError):
+        pass
+    return values
+
+
+def _config_metadata(temp_dir):
+    """The book metadata an earlier run recorded in config.txt, keyed as create_config_file takes it."""
+    stored = _config_values(temp_dir)
+    return {key: stored[name] for key, name in (
+        ('title', 'original_title'), ('creator', 'creator'),
+        ('publisher', 'publisher'), ('language', 'source_language'),
+    ) if name in stored}
+
+
+def _stored_target_lang(temp_dir, stored):
+    """The target language a temp dir was converted for, or None if unrecorded.
+
+    A version 2 fingerprint records it; for an older one, or none, only a
+    valid output_lang in config.txt does."""
+    if "version" in stored:
+        return stored["target_lang"]
+    try:
+        return normalize_target_lang(_config_values(temp_dir).get("output_lang", ""))
+    except ValueError:
+        return None
+
+
+def _language_mismatch(temp_dir, stored_lang, target_lang):
+    return 'mismatch', (
+        f"{temp_dir}/ holds a translation into {stored_lang}; this run asks for "
+        f"{target_lang}. Mixing them would give a book in two languages."
+    )
+
+
+def _check_unfingerprinted_cache(temp_dir, identity, input_file):
+    """check_source_cache for a cache made by a version without fingerprints."""
+    recorded = _config_values(temp_dir).get("input_file", "")
+    name = os.path.basename(input_file) if input_file else None
+    if not (name and recorded and os.path.basename(recorded) == _config_value(name)):
+        return 'unknown', (
+            f"{temp_dir}/ holds a conversion by an older version, without "
+            f"{SOURCE_FINGERPRINT_FILE}, of "
+            + (f"a file called {os.path.basename(recorded)!r}" if recorded else "an unrecorded file")
+            + ", so it cannot be tied to this book."
+        )
+    if identity["parser"]:
+        return 'mismatch', (
+            f"{temp_dir}/ holds a conversion by an older version, made without a parser; this "
+            f"run asks for {identity['parser']!r}, which would give different chunks."
+        )
+    stored_lang = _stored_target_lang(temp_dir, {})
+    if stored_lang is None:
+        return 'unknown', (
+            f"{temp_dir}/ holds a conversion by an older version, without "
+            f"{SOURCE_FINGERPRINT_FILE}, and its config.txt records no usable target "
+            f"language, so it cannot be tied to this run."
+        )
+    if stored_lang != identity["target_lang"]:
+        return _language_mismatch(temp_dir, stored_lang, identity["target_lang"])
+    return 'adopt', (
+        f"{temp_dir}/ holds a conversion by an older version, without "
+        f"{SOURCE_FINGERPRINT_FILE}. Its config.txt names a file called {name!r} and the "
+        f"target language {stored_lang}, so it is taken to be this book's and fingerprinted "
+        f"now. If that file was replaced since, set temp_root to another directory and "
+        f"convert again."
+    )
+
+
+def check_source_cache(temp_dir, identity, input_file=None):
+    """Compare the temp dir's recorded identity with the current run.
 
     Returns (status, message):
-      (None, None)        — fresh temp dir, or fingerprint matches; proceed.
-      ('adopt', message)  — cache predates fingerprinting; adopt it and record
-                            the current fingerprint (trust-on-first-use, keeps
-                            pre-upgrade temp dirs resumable).
-      ('mismatch', message) — cache was built from different source bytes;
-                              the caller must abort.
+      (None, None)          — absent or empty temp dir, or the identity matches.
+      ('adopt', message)    — cache from a version without fingerprints whose
+                              config.txt names a file of the same name as
+                              input_file and the same target language, made
+                              without a parser: take it as this book's (keeps old
+                              temp dirs resumable) and record the identity now.
+      ('restart', None)     — this book's temp dir, recorded with other settings
+                              by a run that converted nothing: record this run's.
+      ('mismatch', message) — built from other source bytes, with another
+                              parser, or for another target language.
+      ('unknown', message)  — files that cannot be tied to this book: an
+                              unreadable fingerprint, a cache without fingerprint
+                              for another or unrecorded file name or language,
+                              or files translate-book did not write.
 
-    Only content identity (sha256 + size) is compared — moving or renaming the
+    Source content is compared by sha256 and size, so moving or renaming the
     source file does not invalidate the cache.
     """
-    if not _has_reusable_source_cache(temp_dir):
+    if not os.path.isdir(temp_dir):
         return None, None
-
-    stored = _load_source_fingerprint(temp_dir)
-    if stored is None:
-        return 'adopt', (
-            f"{temp_dir}/ contains cached conversion artifacts without a "
-            f"{SOURCE_FINGERPRINT_FILE} (created by an older version). "
-            f"Assuming they were built from the current input file. "
-            f"If you replaced the source file, delete {temp_dir}/ and re-run."
+    try:
+        stored = _load_source_fingerprint(temp_dir)
+    except UnreadableFingerprint as e:
+        return 'unknown', (
+            f"{temp_dir}/{SOURCE_FINGERPRINT_FILE} cannot be read ({e}), so it is not known "
+            f"which book and settings {temp_dir}/ holds."
         )
+    if stored is None:
+        if not _has_reusable_source_cache(temp_dir):
+            if os.listdir(temp_dir):
+                return 'unknown', (
+                    f"{temp_dir}/ is not empty and holds no translate-book conversion, "
+                    f"so it is not used.")
+            return None, None
+        return _check_unfingerprinted_cache(temp_dir, identity, input_file)
 
-    for key in ("sha256", "size"):
-        if stored.get(key) != current_fingerprint.get(key):
-            return 'mismatch', (
-                f"{temp_dir}/ was created from different source bytes "
-                f"(cached sha256 {str(stored.get('sha256', ''))[:12]}..., "
-                f"current {current_fingerprint['sha256'][:12]}...). "
-                f"Reusing its chunks would translate the wrong book."
-            )
+    if stored["sha256"] != identity["sha256"] or stored["size"] != identity["size"]:
+        return 'mismatch', (
+            f"{temp_dir}/ was created from different source bytes: {stored.get('path')!r} "
+            f"(sha256 {str(stored.get('sha256', ''))[:12]}...), while this run converts "
+            f"{identity['path']!r} (sha256 {identity['sha256'][:12]}...). Reusing its chunks "
+            f"would translate the wrong book. Two books can get the same temp directory name "
+            f"because the name keeps only letters, digits, '.', '_' and '-' and is shortened."
+        )
+    if not _has_reusable_source_cache(temp_dir):
+        return (None, None) if stored == identity else ('restart', None)
+    stored_parser = stored.get("parser")
+    if stored_parser != identity["parser"]:
+        return 'mismatch', (
+            f"{temp_dir}/ was converted with "
+            + (f"the parser {stored_parser!r}" if stored_parser else "no parser")
+            + "; this run asks for "
+            + (f"the parser {identity['parser']!r}" if identity['parser'] else "no parser")
+            + ", which would give different chunks."
+        )
+    stored_lang = _stored_target_lang(temp_dir, stored)
+    if stored_lang is None:
+        return 'unknown', (
+            f"{temp_dir}/{SOURCE_FINGERPRINT_FILE} was written by an older version, which "
+            f"did not record the target language, and config.txt records no usable one, so "
+            f"it is not known which language {temp_dir}/ holds."
+        )
+    if stored_lang != identity["target_lang"]:
+        return _language_mismatch(temp_dir, stored_lang, identity["target_lang"])
     return None, None
 
 
-def _abort_on_source_cache_mismatch(status, message, temp_dir):
-    if status == 'mismatch':
-        print(f"Error: {message}")
-        print(f"Delete {temp_dir}/ (or use a fresh --temp-root) and re-run.")
-        sys.exit(1)
-    if status == 'adopt':
-        print(f"Warning: {message}")
+def _refuse(status, message, temp_dir):
+    if status == 'unknown':
+        advice = "Set temp_root to another directory to convert this book there."
+    else:
+        advice = (f"To convert this book, set temp_root to another directory. To continue the "
+                  f"run in {temp_dir}/, use the source file, parser and target language it "
+                  f"was made from.")
+    raise TempDirError(f"{message}\nNothing was changed. {advice}")
 
 
-def setup_temp_directory(input_file, html_file, images_dir, temp_root=None):
-    """Setup temp directory with HTML and images"""
+def _migrate_legacy_temp_dir(legacy, temp_dir, identity, input_file):
+    """Rename this book's temp dir from its 1.x name to temp_dir, when that is safe.
+
+    Renames only a real directory (never a symlink) that verifiably holds this
+    book's conversion, and only when temp_dir does not exist. Returns the notes
+    to print; raises TempDirError when this book's cache and temp_dir conflict.
+    """
+    if os.path.islink(legacy):
+        raise TempDirError(
+            f"{legacy} is a symlink, and translate-book never renames a symlink to the new "
+            f"temp directory name {temp_dir}. If it leads to this book's earlier run, move "
+            f"that directory to {temp_dir} yourself; otherwise rename or move the symlink. "
+            f"Then run again, or set temp_root to another directory."
+        )
+    if not os.path.isdir(legacy):
+        return []
+    if os.path.lexists(temp_dir) and os.path.isdir(temp_dir) and os.path.samefile(legacy, temp_dir):
+        return []  # the same directory under another spelling (case or Unicode form)
+
+    status, message = check_source_cache(legacy, identity, input_file)
+    if status is None and not _has_reusable_source_cache(legacy) \
+            and _load_source_fingerprint(legacy) is None:
+        return []  # nothing to resume there
+    if status in ('mismatch', 'unknown'):
+        return [f"Note: {legacy} was left as it is: {message}"]
+
+    if not os.path.lexists(temp_dir):
+        try:
+            os.rename(legacy, temp_dir)
+        except OSError as e:
+            raise TempDirError(
+                f"Could not rename this book's temp directory {legacy} to {temp_dir}: {e}. "
+                f"Nothing was changed; rename it yourself, then run again."
+            ) from None
+        return [f"Renamed {legacy} to {temp_dir}: temp directory names now keep only "
+                f"letters, digits, '.', '_' and '-'."]
+
+    target_status, _ = check_source_cache(temp_dir, identity, input_file)
+    if target_status is None and _load_source_fingerprint(temp_dir) is not None:
+        return [f"Note: {legacy} was left as it is; using {temp_dir}, which holds this "
+                f"book's conversion too."]
+    raise TempDirError(
+        f"This book's earlier run is in {legacy}, which now has to be named {temp_dir}, "
+        f"but {temp_dir} already exists and is not known to hold this book's conversion. "
+        f"Nothing was changed. Rename or move {temp_dir} to free the name, then run again, "
+        f"or set temp_root to another directory."
+    )
+
+
+class TempDirClaim(namedtuple("TempDirClaim", "directory fingerprint")):
+    """What prepare_temp_dir() made, so that release_temp_dir() removes that only.
+
+    directory is the temp dir as an Own if this run's os.mkdir created it;
+    fingerprint is the fingerprint file as an Own if this run wrote it. Each
+    is None otherwise: a run that joins a temp dir with this run's identity
+    already in it owns neither.
+    """
+    __slots__ = ()
+
+    def close(self):
+        for own in self:
+            if own is not None:
+                own.close()
+
+
+def prepare_temp_dir(input_file, temp_root, identity):
+    """Return the temp dir for this run, after migrating, checking or claiming it.
+
+    Raises TempDirError, without changing anything, when the temp dir is a
+    symlink, belongs to another book or run, has an unreadable fingerprint, or
+    holds files of unknown origin. A fresh temp dir gets the identity at once,
+    so a second book whose name maps to the same directory is refused even
+    while the first is converting; release_temp_dir() gives it up again when
+    the run converts nothing. Returns (temp_dir, notes, TempDirClaim).
+    """
+    temp_dir = build_temp_dir(input_file, temp_root)
+    notes = []
+    if os.path.islink(temp_dir):
+        raise TempDirError(f"{temp_dir} is a symlink; translate-book only works in a real "
+                           f"directory. Set temp_root to another directory.")
+    if os.path.lexists(temp_dir) and not os.path.isdir(temp_dir):
+        raise TempDirError(f"{temp_dir} exists and is not a directory. Set temp_root to "
+                           f"another directory.")
+    legacy = legacy_temp_dir(input_file, temp_root)
+    if legacy != temp_dir and os.path.lexists(legacy):
+        notes += _migrate_legacy_temp_dir(legacy, temp_dir, identity, input_file)
+
+    directory = None
+    for _ in range(2):
+        status, message = check_source_cache(temp_dir, identity, input_file)
+        if status in ('mismatch', 'unknown'):
+            _refuse(status, message, temp_dir)
+        if status in ('adopt', 'restart'):
+            if status == 'adopt':
+                notes.append(f"Warning: {message}")
+            return temp_dir, notes, TempDirClaim(directory, _write_source_fingerprint(temp_dir, identity))
+        if _load_source_fingerprint(temp_dir) is not None:
+            return temp_dir, notes, TempDirClaim(directory, None)
+        directory = directory or _make_temp_dir(temp_dir)
+        fingerprint = _claim_temp_dir(temp_dir, identity)
+        if fingerprint is not None:
+            return temp_dir, notes, TempDirClaim(directory, fingerprint)
+    raise TempDirError(f"Could not claim {temp_dir}; another conversion may be using it.")
+
+
+def release_temp_dir(temp_dir, claim):
+    """After a failed run, remove what prepare_temp_dir() made if temp_dir holds nothing else.
+
+    The fingerprint goes only if this run wrote it (claim.fingerprint), it is
+    still that file, and temp_dir holds nothing besides it, such as conversion
+    state a re-run of the same book can resume; with nothing else there, it
+    would only keep other settings or another book out. The temp dir goes too
+    if this run created it (claim.directory) and it is then empty. Each goes
+    only if it is still what this run made: it is checked where it is, moved
+    to a name of this run's own, checked again and removed, or moved back.
+    """
+    if claim.fingerprint is None:
+        return
     try:
-        temp_dir = build_temp_dir(input_file, temp_root)
+        if os.listdir(temp_dir) != [SOURCE_FINGERPRINT_FILE]:
+            return
+    except OSError:
+        return
+    if _remove_own_file(os.path.join(temp_dir, SOURCE_FINGERPRINT_FILE), claim.fingerprint) \
+            and claim.directory is not None:
+        try:
+            if os.listdir(temp_dir):
+                return
+        except OSError:
+            return
+        _remove_own_dir(temp_dir, claim.directory)
+
+
+def copy_source(input_file, scratch, identity):
+    """Copy the book into scratch and return the copy's absolute path.
+
+    scratch is the OwnDir this run created for the copy, outside the temp dir.
+    The copy is hashed as it is written, and conversion reads only the copy,
+    so the chunks come from the bytes the identity names even if the file is
+    replaced meanwhile. Raises SourceChanged when the bytes differ.
+    """
+    name = os.path.basename(input_file)
+    copy = os.path.abspath(os.path.join(scratch.path, name))
+    digest, size = hashlib.sha256(), 0
+
+    def in_scratch(path, flags):
+        return os.open(path, flags, 0o600, dir_fd=scratch.fileno())
+
+    with open(input_file, 'rb') as src, open(name, 'xb', opener=in_scratch) as dst:
+        for block in iter(lambda: src.read(1 << 20), b''):
+            digest.update(block)
+            size += len(block)
+            dst.write(block)
+    if digest.hexdigest() != identity["sha256"] or size != identity["size"]:
+        raise SourceChanged(
+            f"{input_file} changed while it was being read (it now has {size} bytes, sha256 "
+            f"{digest.hexdigest()[:12]}...). Nothing was converted; once the file stays the "
+            f"same, run this step again."
+        )
+    return copy
+
+
+def setup_temp_directory(temp_dir, html_file, images_dir):
+    """Copy the HTML and images into the temp dir, keeping copies made before."""
+    try:
         os.makedirs(temp_dir, exist_ok=True)
 
         input_html = os.path.join(temp_dir, "input.html")
@@ -429,6 +1132,10 @@ def _note_body(block, refs):
     if block.get("t") not in ("Para", "Plain"):
         return None
     inlines = block["c"]
+    while len(inlines) == 1 and inlines[0].get("t") == "Span":
+        # Pandoc keeps the id of an element around all of a paragraph's
+        # text, such as <li id="n1"> with inline content, on a span.
+        inlines = inlines[0]["c"][1]
     i = 0
     while i < len(inlines) and _is_filler(inlines[i]):
         i += 1
@@ -448,47 +1155,147 @@ def _note_body(block, refs):
     return (ref, body) if body else None
 
 
-def _collect_notes(blocks, refs, found):
-    """Append (ref, container, block, note blocks) for note paragraphs in body/div block lists."""
+def _solid_blocks(blocks):
+    """The blocks that are not empty or anchor-only paragraphs."""
+    return [b for b in blocks if not (
+        b.get("t") in ("Para", "Plain") and all(_is_filler(x) for x in b["c"])
+    )]
+
+
+def _item_blocks(blocks):
+    """The solid blocks of a list item, with the divs that open it opened up.
+
+    Pandoc reads <li id="n1"><p>...</p></li> as an item holding a div with
+    that id around the paragraphs (it drops an id on a <p>), and keeps a
+    <div> written in the <li>.
+    """
+    solid = _solid_blocks(blocks)
+    while solid and solid[0].get("t") == "Div":
+        solid = _solid_blocks(solid[0]["c"][1]) + solid[1:]
+    return solid
+
+
+def _walk(node):
+    """Every element of a pandoc JSON AST inside node, at any depth, node included."""
+    if isinstance(node, dict):
+        yield node
+        node = node.get("c")
+    if isinstance(node, list):
+        for x in node:
+            yield from _walk(x)
+
+
+def _item_groups(block):
+    """The lists of items in block: a list's items, and each definition list term's definitions."""
+    t = block.get("t")
+    if t == "BulletList":
+        return [block["c"]]
+    if t == "OrderedList":
+        return [block["c"][1]]
+    if t == "DefinitionList":
+        return [definitions for _term, definitions in block["c"]]
+    return []
+
+
+def _block_lists(block):
+    """Every block list directly inside block, in order.
+
+    These are its items and definitions, the body of a div or block quote, a
+    figure's caption and body, and a table's caption and cells.
+    """
+    t, c = block.get("t"), block.get("c")
+    if t == "BlockQuote":
+        return [c]
+    if t == "Div":
+        return [c[1]]
+    if t == "Figure":
+        return [c[1][1], c[2]]
+    if t == "Table":
+        _attr, caption, _widths, head, bodies, foot = c
+        rows = head[1] + [row for body in bodies for row in body[2] + body[3]] + foot[1]
+        return [caption[1]] + [cell[4] for row in rows for cell in row[1]]
+    return [item for group in _item_groups(block) for item in group]
+
+
+def _notes_in(node, refs):
+    """The references of the notes anywhere in node, in tables and figures too."""
+    return [hit[0] for x in _walk(node) if (hit := _note_body(x, refs))]
+
+
+# A table row or figure caption that links back to the text is as likely a
+# cross-reference as a note, so notes there are not paired; _notes_in still
+# sees them, so they keep any note around them from taking them in.
+_UNPAIRED = ("Table", "Figure")
+
+
+def _carried_ids(block, refs, owner):
+    """The ids a note carries: its nearest ancestor's with one, and those on it up to its back-link, that included."""
+    ids = {owner}
+    for x in _walk(block):
+        if x.get("t") in ("Div", "Span", "Link"):
+            ids.add(x["c"][0][0])
+        if x.get("t") == "Link" and x["c"][2][0][:1] == "#" and x["c"][2][0][1:] in refs:
+            break
+    return ids
+
+
+def _collect_notes(blocks, refs, found, owner=""):
+    """Append (ref, container, block, note blocks, carried ids) for the notes in blocks.
+
+    A note is a paragraph that opens with a back-link to a known reference
+    (_note_body); nothing else counts as one. A list item or definition
+    (EPUB endnotes are often an <ol> of <li> notes), or a div the reference
+    points at, that opens with note K and holds no note but K at any depth
+    is that note as a whole, later blocks included; otherwise each note
+    inside it is a note on its own. Notes in tables and figures are left.
+    owner is the id of the nearest div around blocks that has one.
+    """
     for block in blocks:
-        if block.get("t") == "Div":
-            attr, inner = block["c"]
-            solid = [b for b in inner if not (
-                b.get("t") in ("Para", "Plain") and all(_is_filler(x) for x in b["c"])
-            )]
-            hit = _note_body(solid[0], refs) if solid else None
-            # A div is the whole note only when the reference points at the div itself.
-            if hit and attr[0] and hit[0]["c"][2][0] == "#" + attr[0]:
-                found.append((hit[0], blocks, block, [{"t": "Para", "c": hit[1]}] + solid[1:]))
-                continue
-            _collect_notes(inner, refs, found)
-            continue
         hit = _note_body(block, refs)
         if hit:
-            found.append((hit[0], blocks, block, [{"t": "Para", "c": hit[1]}]))
+            found.append((hit[0], blocks, block, [{"t": "Para", "c": hit[1]}], _carried_ids(block, refs, owner)))
+        elif _item_groups(block):
+            for items in _item_groups(block):
+                for item in items:
+                    _collect_whole(items, item, item, _item_blocks(item), None, owner, refs, found)
+        elif block.get("t") == "Div":
+            attr, inner = block["c"]
+            _collect_whole(blocks, block, inner, _solid_blocks(inner), attr[0], owner, refs, found)
+        elif block.get("t") not in _UNPAIRED:
+            for inner in _block_lists(block):
+                _collect_notes(inner, refs, found, owner)
+
+
+def _collect_whole(container, block, inner, solid, target, owner, refs, found):
+    """Collect block (an item, or a div) as one note, or else the notes inside it.
+
+    target is the div's id, which the reference must point at (a div is the
+    whole note only then), or None for an item.
+    """
+    inside = []
+    _collect_notes(inner, refs, inside, target or owner)
+    hit = _note_body(solid[0], refs) if solid else None
+    if (hit and (target is None or hit[0]["c"][2][0] == "#" + target)
+            and all(ref is hit[0] for ref in _notes_in(inner, refs))):
+        found.append((hit[0], container, block, [{"t": "Para", "c": hit[1]}] + solid[1:],
+                      _carried_ids(block, refs, owner)))
+    else:
+        found.extend(inside)
 
 
 def _pandoc_notes(node):
     """Return the block lists of the Note elements found anywhere in node."""
-    found = []
-    if isinstance(node, dict):
-        if node.get("t") == "Note":
-            found.append(node["c"])
-        if isinstance(node.get("c"), list):
-            found.extend(_pandoc_notes(node["c"]))
-    elif isinstance(node, list):
-        for item in node:
-            found.extend(_pandoc_notes(item))
-    return found
+    return [x["c"] for x in _walk(node) if x.get("t") == "Note"]
 
 
 def convert_footnotes(blocks):
     """Turn EPUB-style footnotes into pandoc notes. Returns the number converted.
 
     A reference is a short marker link in running text (`<a href="#n1"><sup>1</sup></a>`,
-    `<sup><a>1</a></sup>`, `[1]`); its note is the paragraph (or the div the
-    reference points at) that opens with a back-link to that reference with the
-    same marker. Calibre renames ids and classes, so pairing relies only on this
+    `<sup><a>1</a></sup>`, `[1]`); its note is the paragraph, list item or
+    definition (or the div the reference points at), outside tables and
+    figures, that opens with a back-link to that reference with the same
+    marker. Calibre renames ids and classes, so pairing relies only on this
     two-way link structure. Pandoc's Markdown writer then numbers the notes
     across the whole book, so labels stay unique when per-chapter numbering
     restarts.
@@ -499,9 +1306,14 @@ def convert_footnotes(blocks):
     candidates = []
     _collect_notes(blocks, refs, candidates)
 
-    notes = {}
-    for ref, container, block, content in candidates:
-        notes.setdefault(id(ref), (container, block, content))
+    # A paragraph inside one note can open like another note. When a
+    # reference has several notes, the first that carries the id the
+    # reference points at wins; failing that, the first.
+    notes, carried = {}, {}
+    for ref, container, block, content, ids in candidates:
+        key, target = id(ref), ref["c"][2][0][1:]
+        if key not in notes or (target in ids and target not in carried[key]):
+            notes[key], carried[key] = (container, block, content), ids
     # Pandoc before 3.13 drops a note written inside another note, so nothing
     # that would end up nested is converted: a reference inside a note (one
     # pandoc already read, e.g. a DPUB-ARIA note, or one converted here) stays
@@ -531,13 +1343,75 @@ def convert_footnotes(blocks):
 
     _map_inline_lists(blocks, replace, top_down=True)
 
+    emptied = set()
     for key in used:
         container, block, _content = notes[key]
         for i, candidate in enumerate(container):
             if candidate is block:
                 del container[i]
+                emptied.add(id(container))
                 break
+    _drop_emptied_items(blocks, emptied)
     return len(used)
+
+
+def _empty_blocks(blocks):
+    """True when blocks show nothing: empty or anchor-only paragraphs, lists without items, divs and quotes of them."""
+    return all(
+        (b.get("t") in ("Para", "Plain") and all(_is_filler(x) for x in b["c"]))
+        or (b.get("t") in ("Div", "BlockQuote") and all(_empty_blocks(x) for x in _block_lists(b)))
+        or (b.get("t") in ("OrderedList", "BulletList") and not _block_lists(b))
+        for b in blocks
+    )
+
+
+def _drop_emptied_items(blocks, emptied):
+    """Drop the items, definitions, divs, block quotes and lists a pairing emptied.
+
+    A pairing empties a container when it takes at least one block out of
+    it, at any depth, and what is left shows nothing (_empty_blocks); what
+    is left goes with it, empty lists and divs included. emptied holds the
+    ids of the block and item lists a note was taken from. Returns whether
+    blocks lost anything, at any depth. Whatever lost nothing stays as it
+    is, empty or not, and a definition list keeps the term of a definition
+    that goes.
+    """
+    lost = id(blocks) in emptied
+    kept = []
+    for block in blocks:
+        block_lost = False
+        groups = _item_groups(block)
+        for items in groups:
+            left = []
+            for item in items:
+                item_lost = _drop_emptied_items(item, emptied)
+                block_lost = block_lost or item_lost
+                if not (item_lost and _empty_blocks(item)):
+                    left.append(item)
+            block_lost = block_lost or id(items) in emptied
+            items[:] = left
+        if not groups:
+            for inner in _block_lists(block):
+                block_lost = _drop_emptied_items(inner, emptied) or block_lost
+        lost = lost or block_lost
+        if not (block_lost and _empty_blocks([block])):
+            kept.append(block)
+    blocks[:] = kept
+    return lost
+
+
+_URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+
+def _is_in_book_target(target):
+    """True for a link into the source book rather than out of it.
+
+    Calibre rewrites resolvable in-book links to `#anchor` targets, but a link
+    to a part of the book it did not keep (a cover page, a nav file) stays a
+    relative file link such as `9780063517578_Cover.xhtml#cover`. Neither kind
+    can resolve in the translated book, so both lose their target.
+    """
+    return target.startswith("#") or not _URL_SCHEME.match(target)
 
 
 def _unwrap_inline_markup(inlines):
@@ -559,7 +1433,7 @@ def _unwrap_inline_markup(inlines):
         t = x.get("t")
         if _is_anchor(x):
             continue
-        if t == "Span" or (t == "Link" and (x["c"][2][0].startswith("#") or _is_filler(x))):
+        if t == "Span" or (t == "Link" and (_is_in_book_target(x["c"][2][0]) or _is_filler(x))):
             pending.extend(reversed(x["c"][1]))
         else:
             if t == "Link":
@@ -591,8 +1465,9 @@ def clean_calibre_ast(doc):
     """Structural cleanup of a pandoc JSON AST read from Calibre's HTML, in place.
 
     - EPUB footnotes become real pandoc notes (see convert_footnotes()).
-    - In-book links lose their targets but keep their text: the ids they point
-      at do not survive into the translated book.
+    - In-book links (`#anchor` or a relative file such as `Cover.xhtml#c`) lose
+      their targets but keep their text: what they point at does not survive
+      into the translated book.
     - Spans are unwrapped, so `{lang="…"}` and class attributes never reach
       the Markdown.
     - Empty anchors inside text (`<a id="page_12"/>`) are dropped.
@@ -606,25 +1481,206 @@ def clean_calibre_ast(doc):
     return footnotes
 
 
-def convert_html_to_markdown(html_file, md_file, strip_page_numbers=False, detect_page_numbers=True):
-    """Convert HTML to Markdown using pandoc"""
+# Navigation that an EPUB's nav document holds; Calibre keeps it as body text
+# when the nav document is in the spine. Values of type (epub:type) or role.
+_NAV_KINDS = frozenset({"toc", "doc-toc", "page-list", "doc-pagelist", "landmarks"})
+_VOID_TAGS = frozenset({
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+    "param", "source", "track", "wbr",
+})
+
+
+def _attr_tokens(attrs, *names):
+    return {token.lower() for name, value in attrs if name in names
+            for token in (value or "").split()}
+
+
+class _CalibreHtmlScan(HTMLParser):
+    """Find the nav blocks and note references prepare_calibre_html() rewrites.
+
+    Offsets are character offsets into the scanned text.
+    """
+
+    def __init__(self, text):
+        super().__init__(convert_charrefs=False)
+        self._text = text
+        self._line_starts = [0] + [m.end() for m in re.finditer("\n", text)]
+        self._stack = []        # (tag, role attribute or None)
+        self._nav = None        # [start, nav depth] of the nav block being dropped
+        self.navs = []          # (start, end)
+        self.noterefs = []      # (start, start tag text, target id)
+        self.endnote_ids = set()
+
+    def _offset(self):
+        line, column = self.getpos()
+        return self._line_starts[line - 1] + column
+
+    def _pandoc_fills_note(self):
+        """True when pandoc 3.6+ fills a note from an <li id> opened here.
+
+        It does for an <li> whose nearest list is an <ol> below an element whose
+        role is exactly "doc-endnotes" (that role on the <ol> itself does not
+        count). Pandoc 3.6+ takes every <ol> inside such an element out of the
+        text as a note list, so an <li> nested in another <ol> there, which 3.6
+        still fills and 3.14 leaves empty, loses its text on 3.14 whether the
+        reference keeps its role or not; it counts as filled.
+        """
+        lists = [i for i, (tag, _role) in enumerate(self._stack) if tag in ("ol", "ul")]
+        if not lists or self._stack[lists[-1]][0] != "ol":
+            return False
+        return any(role == "doc-endnotes" for _tag, role in self._stack[:lists[-1]])
+
+    def _close_nav(self, end):
+        self._nav[1] -= 1
+        if not self._nav[1]:
+            self.navs.append((self._nav[0], end))
+            self._nav = None
+
+    def handle_starttag(self, tag, attrs):
+        start = self._offset()
+        values = dict(attrs)
+        if tag == "nav":
+            if self._nav is not None:
+                self._nav[1] += 1
+            elif _attr_tokens(attrs, "type", "epub:type", "role") & _NAV_KINDS:
+                self._nav = [start, 1]
+        elif self._nav is not None:
+            pass
+        elif tag == "a" and values.get("role") == "doc-noteref":
+            # Pandoc reads a link as a note only when role is exactly this.
+            href = values.get("href") or ""
+            if href.startswith("#"):
+                self.noterefs.append((start, self.get_starttag_text(), href[1:]))
+        elif tag == "li" and values.get("id") and self._pandoc_fills_note():
+            self.endnote_ids.add(values["id"])
+        if tag not in _VOID_TAGS:
+            self._stack.append((tag, values.get("role")))
+
+    def handle_startendtag(self, tag, attrs):
+        start = self._offset()
+        self.handle_starttag(tag, attrs)
+        if tag not in _VOID_TAGS:
+            self._stack.pop()
+        if tag == "nav" and self._nav is not None:
+            self._close_nav(start + len(self.get_starttag_text()))
+
+    def handle_endtag(self, tag):
+        if tag == "nav" and self._nav is not None:
+            end = self._text.find(">", self._offset())
+            self._close_nav(len(self._text) if end < 0 else end + 1)
+        for i in range(len(self._stack) - 1, -1, -1):
+            if self._stack[i][0] == tag:
+                del self._stack[i:]
+                break
+
+
+_TAG_NAME = re.compile(r"<[^\s/>]+")
+_ATTRIBUTE = re.compile(r"""\s*([^\s"'/>=][^\s/>=]*)(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]*))?""")
+
+
+def _without_role(tag):
+    """Return start tag text without its role attribute."""
+    pos = _TAG_NAME.match(tag).end()
+    while True:
+        m = _ATTRIBUTE.match(tag, pos)
+        if not m:
+            return tag
+        if m.group(1).lower() == "role":
+            rest = tag[m.end():]
+            # Keep what followed apart from what preceded: <a role="x"href="#n1">.
+            gap = "" if rest[:1] in ("", ">", "/") or rest[:1].isspace() else " "
+            return tag[:m.start()] + gap + rest
+        pos = m.end()
+
+
+def prepare_calibre_html(html):
+    """Take out of Calibre's HTML what pandoc would turn into the wrong Markdown.
+
+    - The table of contents, page list and landmarks of an EPUB's nav document
+      (<nav> with that type or role) are removed: they are navigation, not
+      text to translate, and the built book gets a TOC from its headings.
+    - role="doc-noteref" is removed from a note reference unless pandoc 3.6+
+      fills the note from its target (see _CalibreHtmlScan._pandoc_fills_note).
+      Pandoc turns a reference to any other target into an empty note and
+      drops the link, so convert_footnotes() could no longer pair it; without
+      the role it stays a link, as older pandoc reads it.
+
+    Returns the text unchanged when there is nothing to take out.
+    """
+    scan = _CalibreHtmlScan(html)
+    scan.feed(html)
+    scan.close()
+    edits = [(start, end, "") for start, end in scan.navs]
+    for start, tag, target in scan.noterefs:
+        if target not in scan.endnote_ids and html.startswith(tag, start):
+            edits.append((start, start + len(tag), _without_role(tag)))
+    out, pos = [], 0
+    for start, end, replacement in sorted(edits):
+        out.append(html[pos:start])
+        out.append(replacement)
+        pos = end
+    out.append(html[pos:])
+    return "".join(out)
+
+
+def _pandoc_html_to_json(html):
+    """Read HTML text into a pandoc JSON AST string.
+
+    Uses pypandoc when it is installed and falls back to the pandoc binary, so
+    a machine with pandoc but without the Python wrapper still converts.
+    """
     try:
         import pypandoc
+    except ImportError:
+        pypandoc = None
+    if pypandoc is not None:
+        return pypandoc.convert_text(html, 'json', format='html')
+    result = subprocess.run(
+        ['pandoc', '-f', 'html', '-t', 'json'],
+        input=html, capture_output=True, text=True, check=True,
+    )
+    return result.stdout
 
-        doc = json.loads(pypandoc.convert_file(html_file, 'json'))
+
+def _pandoc_json_to_markdown(json_text, md_file, extra_args):
+    """Write a pandoc JSON AST string to md_file as pandoc Markdown."""
+    try:
+        import pypandoc
+    except ImportError:
+        pypandoc = None
+    if pypandoc is not None:
+        pypandoc.convert_text(
+            json_text, 'markdown-smart', format='json',
+            outputfile=md_file, extra_args=extra_args,
+        )
+        return
+    subprocess.run(
+        ['pandoc', '-f', 'json', '-t', 'markdown-smart', '-o', md_file, *extra_args],
+        input=json_text, capture_output=True, text=True, check=True,
+    )
+
+
+def convert_html_to_markdown(html_file, md_file, strip_page_numbers=False, detect_page_numbers=True):
+    """Convert HTML to Markdown using pandoc (pypandoc, or the pandoc binary)"""
+    try:
+        with open(html_file, encoding='utf-8') as f:
+            html = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        print(f"Cannot read {html_file}: {e}")
+        return False
+    try:
+        doc = json.loads(_pandoc_html_to_json(prepare_calibre_html(html)))
         footnotes = clean_calibre_ast(doc)
         if footnotes:
             print(f"Converted {footnotes} footnote(s) to Markdown footnotes")
-        pypandoc.convert_text(
+        _pandoc_json_to_markdown(
             json.dumps(doc),
+            md_file,
             # Without smart, typographic dashes and quotes stay Unicode instead
             # of becoming ---, -- and backslash-escaped ASCII quotes.
-            'markdown-smart',
-            format='json',
-            outputfile=md_file,
             # block puts each note right after the paragraph citing it, so a
             # note and its reference usually land in the same chunk.
-            extra_args=['--wrap=none', '--reference-location=block'],
+            ['--wrap=none', '--reference-location=block'],
         )
 
         if os.path.exists(md_file):
@@ -647,8 +1703,12 @@ def convert_html_to_markdown(html_file, md_file, strip_page_numbers=False, detec
         else:
             print("Markdown file was not created")
             return False
-    except ImportError:
-        print("pypandoc not found. Install with: pip install pypandoc")
+    except FileNotFoundError:
+        print("Neither pypandoc nor the pandoc binary was found. "
+              "Install pandoc (https://pandoc.org/installing.html)")
+        return False
+    except subprocess.CalledProcessError as e:
+        print(f"HTML to Markdown conversion failed: {(e.stderr or '').strip()[-500:]}")
         return False
     except Exception as e:
         print(f"HTML to Markdown conversion failed: {e}")
@@ -831,12 +1891,14 @@ def clean_calibre_markers(content, strip_page_numbers=False, detect_page_numbers
 
 
 # =============================================================================
-# Markdown input: pre-extracted Markdown (e.g. from MinerU / Marker) skips Calibre
+# Markdown input: pre-extracted Markdown (e.g. from MinerU / Marker / docling) skips Calibre
 # =============================================================================
 
 MARKDOWN_EXTENSIONS = ('.md', '.markdown')
+TEXT_EXTENSIONS = ('.txt',)
 CALIBRE_CONVERSION_METHOD = "calibre_htmlz"
 MARKDOWN_CONVERSION_METHOD = "markdown"
+TEXT_CONVERSION_METHOD = "text"
 
 _MD_IMG_RE = re.compile(r'(!\[[^\]]*\]\(\s*)(<[^>]+>|[^)\s]+)')
 _HTML_IMG_RE = re.compile(r'(<img\b[^>]*?\bsrc\s*=\s*)(["\'])(.*?)\2', re.IGNORECASE | re.DOTALL)
@@ -846,6 +1908,24 @@ _DATA_URI_EXTENSIONS = {
     "jpeg": ".jpg", "jpg": ".jpg", "png": ".png", "gif": ".gif",
     "webp": ".webp", "svg+xml": ".svg", "bmp": ".bmp",
 }
+# Comments a parser leaves where it dropped content; translation cannot bring it back.
+_FORMULA_PLACEHOLDER = "<!-- formula-not-decoded -->"
+_PARSER_PLACEHOLDERS = (
+    (_FORMULA_PLACEHOLDER, "formula(s) were not decoded",
+     "re-extract with formula recognition on (docling: --enrich-formula)"),
+    ("<!-- image -->", "image(s) were exported as placeholders",
+     "re-extract with images embedded or referenced (docling: --image-export-mode embedded)"),
+)
+# Formula models such as docling's write `&` and `\\` rows outside any
+# environment. Pandoc's TeX reader rejects them and prints the formula as raw TeX.
+# A $$...$$ block on lines of its own; like pandoc, never across a blank line.
+_DISPLAY_MATH_RE = re.compile(r'^([ \t]*\$\$)((?:(?!\n[ \t]*\n)[^$])+?)(\$\$[ \t]*)$', re.MULTILINE)
+_TEX_ENV_RE = re.compile(r'\\begin\{([^}]*)\}.*?\\end\{\1\}', re.DOTALL)
+_TEX_ALIGN_TOKEN_RE = re.compile(r'\\\\|\\.|&', re.DOTALL)
+# `$...$` as pandoc reads it: no space just inside either dollar, no digit right after the closing one.
+_INLINE_MATH_RE = re.compile(r'(?<![$\\])\$(?![\s$])(?:\\.|[^$\\\n])+?(?<!\s)\$(?![$\d])')
+# A document with only a formula or two may well have no inline math.
+_INLINE_MATH_CHECK_MIN_DISPLAY = 3
 
 _FRONT_MATTER_RE = re.compile(r'\A---[ \t]*\n(.*?)\n(?:---|\.\.\.)[ \t]*(?:\n|\Z)', re.DOTALL)
 _FRONT_MATTER_KEYS = {
@@ -936,21 +2016,78 @@ def markdown_metadata(content):
     return metadata
 
 
-def import_markdown(md_path, temp_dir):
-    """Return Markdown content ready for chunking, with images moved under temp_dir/images/.
+def align_display_math(content):
+    r"""Wrap display formulas that have bare `&` or `\\` rows in an aligned environment.
 
-    Relative image paths are resolved against the Markdown file's directory
-    and copied in; base64 data URIs (MinerU inlines images that way) are
-    decoded to files so chunks handed to translators never carry image
-    payloads. Remote URLs stay untouched. YAML front matter is dropped from
-    the body — its metadata goes to config.txt via markdown_metadata().
+    Returns (content, number of formulas wrapped). Fenced code is left alone.
+    """
+    wrapped = 0
+
+    def wrap(m):
+        nonlocal wrapped
+        tokens = _TEX_ALIGN_TOKEN_RE.findall(_TEX_ENV_RE.sub('', m.group(2)))
+        if '&' not in tokens and '\\\\' not in tokens:
+            return m.group(0)
+        wrapped += 1
+        return f"{m.group(1)}\\begin{{aligned}}{m.group(2)}\\end{{aligned}}{m.group(3)}"
+
+    lines = content.split('\n')
+    code = _fenced_code_line_indices(lines)
+    parts, start = [], 0
+    for i in range(len(lines) + 1):
+        if i == len(lines) or i in code:
+            if start < i:
+                parts.append(_DISPLAY_MATH_RE.sub(wrap, '\n'.join(lines[start:i])))
+            if i < len(lines):
+                parts.append(lines[i])
+            start = i + 1
+    return '\n'.join(parts), wrapped
+
+
+def formula_counts(content):
+    """Return (display formulas, inline formulas) outside fenced code.
+
+    Placeholders for formulas a parser could not decode count as display formulas.
+    """
+    lines = content.split('\n')
+    code = _fenced_code_line_indices(lines)
+    text = '\n'.join(line for i, line in enumerate(lines) if i not in code)
+    display = len(_DISPLAY_MATH_RE.findall(text)) + text.count(_FORMULA_PLACEHOLDER)
+    inline = len(_INLINE_MATH_RE.findall(_DISPLAY_MATH_RE.sub('', text)))
+    return display, inline
+
+
+def _is_within(path, root):
+    """True if path is root or lies below it. Pass both through os.path.realpath first."""
+    try:
+        return os.path.commonpath([root, path]) == root
+    except ValueError:  # on Windows, paths on different drives
+        return False
+
+
+def import_markdown(md_path, temp_dir, base_dir=None):
+    r"""Return Markdown content ready for chunking, with images moved under temp_dir/images/.
+
+    Image paths, relative or absolute, are resolved against base_dir (by
+    default the Markdown file's directory; a copy of the book is read with its
+    original directory) and copied in only if they lie inside that directory tree once
+    `..` and symlinks are resolved, so a Markdown file cannot pull other local
+    files into the book. Base64 data URIs (MinerU and docling inline images
+    that way) are decoded to files so chunks handed to translators never carry
+    image payloads. Remote URLs stay untouched. YAML front matter is dropped
+    from the body — its metadata goes to config.txt via markdown_metadata().
+    Display formulas with bare `&` / `\\` rows are wrapped so pandoc can render
+    them. Placeholders a parser left for dropped formulas or images are reported,
+    and so are display formulas without any inline math, the mark of a parser
+    that turned inline math into plain text.
     """
     with open(md_path, 'r', encoding='utf-8') as f:
         content = f.read()
     content = content.replace('﻿', '').replace(' ', ' ')
     _, content = split_front_matter(content)
 
-    md_dir = os.path.dirname(os.path.abspath(md_path))
+    md_dir = os.path.abspath(base_dir) if base_dir else os.path.dirname(os.path.abspath(md_path))
+    md_root = os.path.realpath(md_dir)
     images_dir = os.path.join(temp_dir, "images")
     refs = {}
     stored = {}
@@ -990,10 +2127,14 @@ def import_markdown(md_path, temp_dir):
             else:
                 print("Warning: could not decode an embedded data-URI image; left inline")
         elif not _URI_SCHEME_RE.match(raw) and not raw.startswith('#'):
-            src = os.path.normpath(os.path.join(md_dir, urllib.parse.unquote(raw)))
-            if os.path.isfile(src):
+            path = os.path.normpath(os.path.join(md_dir, urllib.parse.unquote(raw)))
+            src = os.path.realpath(path)
+            if not _is_within(src, md_root):
+                print("Warning: image outside the Markdown file's directory, not copied, "
+                      f"reference kept as-is: {raw}")
+            elif os.path.isfile(src):
                 with open(src, 'rb') as f:
-                    new_ref = store(os.path.basename(src), f.read())
+                    new_ref = store(os.path.basename(path), f.read())
             else:
                 print(f"Warning: image not found next to the Markdown file, reference kept as-is: {raw}")
         refs[raw] = new_ref
@@ -1006,15 +2147,32 @@ def import_markdown(md_path, temp_dir):
 
     if stored:
         print(f"Localized {len(stored)} image(s) into {images_dir}/")
+    content, aligned = align_display_math(content)
+    if aligned:
+        print(f"Wrapped {aligned} display formula(s) with bare & or \\\\ rows in an aligned environment")
+    for placeholder, what, fix in _PARSER_PLACEHOLDERS:
+        count = content.count(placeholder)
+        if count:
+            print(f"Warning: {count} {what} ({placeholder}); {fix}")
+    display, inline = formula_counts(content)
+    if display >= _INLINE_MATH_CHECK_MIN_DISPLAY and not inline:
+        print(f"Warning: {display} display formula(s) but no inline math; the parser may have "
+              "turned inline math into plain text (docling's standard pipeline does); "
+              "MinerU and Marker keep it as LaTeX")
     return content
 
 
-def import_markdown_input(input_file, input_md, temp_dir):
-    """Copy a Markdown source into temp_dir/input.md with its images localized."""
+def import_markdown_input(input_file, input_md, temp_dir, original=None):
+    """Copy a Markdown source into temp_dir/input.md with its images localized.
+
+    original is the book file when input_file is a copy of it: its directory
+    is where the images are, and error messages name it.
+    """
     os.makedirs(temp_dir, exist_ok=True)
-    content = import_markdown(input_file, temp_dir)
+    base_dir = os.path.dirname(os.path.abspath(original)) if original else None
+    content = import_markdown(input_file, temp_dir, base_dir)
     if not content.strip():
-        print(f"Error: {input_file} has no content to translate")
+        print(f"Error: {original or input_file} has no content to translate")
         return False
     with open(input_md, 'w', encoding='utf-8') as f:
         f.write(content)
@@ -1303,67 +2461,95 @@ def _force_split_block(text, target_size):
     return chunks
 
 
-def split_markdown_structured(md_file, temp_dir, target_size=6000):
-    """Split markdown into structural chunks.
+def split_markdown_structured(md_file, target_size=6000):
+    """Split markdown into structural chunks, in memory.
 
-    Returns list of chunk filenames (e.g. ['chunk0001.md', ...]).
+    Returns {chunk file name: UTF-8 bytes} in chunk order (e.g. {'chunk0001.md': b'...', ...}).
+    The same input and target_size always give the same chunks.
     """
+    with open(md_file, 'r', encoding='utf-8') as f:
+        content = f.read()
+    blocks = parse_structural_blocks(content)
+    chunk_texts = merge_blocks_to_chunks(blocks, target_size)
+    return {chunk_file_name(nth_chunk_id(i)): chunk_text.encode('utf-8')
+            for i, chunk_text in enumerate(chunk_texts, 1)}
+
+
+def _write_chunk(path, data, replace=False):
+    """Write data to path so that path never holds only part of it.
+
+    data goes to a new file first, which is then linked to path, so a file
+    that appeared at path meanwhile is not replaced; with replace, it is
+    renamed over the file at path. A run killed in between can leave that
+    file, named .<chunk file name>.<random>.part: it is not a chunk file,
+    and nothing reads it.
+    """
+    part = os.path.join(os.path.dirname(path), f".{os.path.basename(path)}.{os.urandom(8).hex()}.part")
+    written = Own(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0), 0o666))
     try:
-        with open(md_file, 'r', encoding='utf-8') as f:
-            content = f.read()
-
-        blocks = parse_structural_blocks(content)
-        chunk_texts = merge_blocks_to_chunks(blocks, target_size)
-
-        chunk_files = []
-        for i, chunk_text in enumerate(chunk_texts, 1):
-            filename = f"chunk{i:04d}.md"
-            chunk_file = os.path.join(temp_dir, filename)
-            with open(chunk_file, 'w', encoding='utf-8') as f:
-                f.write(chunk_text)
-            chunk_files.append(filename)
-
-        print(f"Split into {len(chunk_files)} chunks")
-        for filename in chunk_files:
-            filepath = os.path.join(temp_dir, filename)
-            size = os.path.getsize(filepath)
-            print(f"  {filename}: {size} characters")
-
-        return chunk_files
-    except Exception as e:
-        print(f"Error splitting markdown: {e}")
-        return []
+        with open(written.fileno(), 'wb', closefd=False) as f:
+            f.write(data)
+        if replace:
+            os.replace(part, path)
+            return
+        try:
+            os.link(part, path)
+        except FileExistsError:
+            raise FileExistsError(f"{path} appeared while this run wrote it") from None
+        except OSError as e:
+            if e.errno not in (errno.EPERM, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+                raise
+            # The file system has no hard links (exFAT, some network shares and FUSE mounts).
+            if os.path.lexists(path):
+                raise FileExistsError(f"{path} appeared while this run wrote it") from None
+            os.rename(part, path)
+            return
+        os.unlink(part)
+    except BaseException:
+        _remove_own_file(part, written, same_bytes=False)
+        raise
+    finally:
+        written.close()
 
 
 def _find_existing_chunk_files(temp_dir):
-    """Find existing chunk source filenames (excluding output_ prefixed), sorted."""
-    chunk_files = glob.glob(os.path.join(temp_dir, 'chunk*.md'))
-    chunk_files = [os.path.basename(f) for f in chunk_files if not os.path.basename(f).startswith('output_')]
-    return sorted(chunk_files)
+    """Existing chunk source file names in chunk order; raises ValueError for stray chunk*.md names."""
+    return list_chunk_files(temp_dir)
+
+
+def _config_value(value):
+    """A value as config.txt can hold it on one line: control characters such as
+    line breaks become spaces, and undecodable file name bytes become U+FFFD."""
+    return ''.join(
+        ' ' if unicodedata.category(ch) == 'Cc' else '\ufffd' if unicodedata.category(ch) == 'Cs' else ch
+        for ch in str(value)
+    )
 
 
 def create_config_file(temp_dir, input_file, input_lang, output_lang, metadata=None,
-                       conversion_method=CALIBRE_CONVERSION_METHOD):
+                       conversion_method=CALIBRE_CONVERSION_METHOD, parser=None):
     """Create config.txt file for the pipeline"""
     try:
         config_file = os.path.join(temp_dir, "config.txt")
 
         config_content = f"""# Translation Configuration
-input_file={input_file}
-input_lang={input_lang}
-output_lang={output_lang}
+input_file={_config_value(input_file)}
+input_lang={_config_value(input_lang)}
+output_lang={_config_value(output_lang)}
 conversion_method={conversion_method}
 """
+        if parser:
+            config_content += f"parser={parser}\n"
         if metadata:
             config_content += f"\n# Book Metadata\n"
             if 'title' in metadata:
-                config_content += f"original_title={metadata['title']}\n"
+                config_content += f"original_title={_config_value(metadata['title'])}\n"
             if 'creator' in metadata:
-                config_content += f"creator={metadata['creator']}\n"
+                config_content += f"creator={_config_value(metadata['creator'])}\n"
             if 'publisher' in metadata:
-                config_content += f"publisher={metadata['publisher']}\n"
+                config_content += f"publisher={_config_value(metadata['publisher'])}\n"
             if 'language' in metadata:
-                config_content += f"source_language={metadata['language']}\n"
+                config_content += f"source_language={_config_value(metadata['language'])}\n"
 
         with open(config_file, 'w', encoding='utf-8') as f:
             f.write(config_content)
@@ -1375,16 +2561,121 @@ conversion_method={conversion_method}
         return False
 
 
-def _do_split_and_manifest(temp_dir, input_md, chunk_size):
-    """Split markdown and create manifest. Returns chunk count or 0 on failure."""
-    existing = _find_existing_chunk_files(temp_dir)
-    if existing:
-        print(f"Skipping markdown splitting - found {len(existing)} existing chunk files")
-        # Create/update manifest for existing files
-        create_manifest(temp_dir, existing, input_md)
-        return len(existing)
+def _chunk_state(path, exists):
+    """'missing', 'empty' or 'all NUL bytes' for a chunk file with no content, else None."""
+    if not exists:
+        return 'missing'
+    with open(path, 'rb') as f:
+        data = f.read()
+    if not data:
+        return 'empty'
+    return None if data.strip(b'\0') else 'all NUL bytes'
 
-    chunk_files = split_markdown_structured(input_md, temp_dir, chunk_size)
+
+def _do_split_and_manifest(temp_dir, input_md, chunk_size):
+    """Write the chunks of input_md that temp_dir lacks, then manifest.json. Returns chunk count or 0 on failure.
+
+    A chunk file name only ever holds a whole chunk, and manifest.json is
+    written last, so a manifest.json that exists lists a split that finished,
+    and a split that stopped part way left none. The chunks are checked
+    against a reference: the chunks manifest.json lists, with their hashes,
+    or without a readable manifest.json, the chunks of input_md split again.
+
+    - A chunk missing, empty or all NUL bytes holds no one's work, so it is
+      written from the new split, but only when that gives the hash the
+      reference holds for it.
+    - A chunk that matches the reference is kept.
+    - A chunk that differs is kept and its hash written again when
+      manifest.json lists it (SKILL.md Step 9: a source chunk edited by hand);
+      without manifest.json nothing tells whether a split wrote it.
+    - A chunk*.md the reference does not name is not part of the book.
+
+    Anything that cannot be kept or written raises ValueError before the first
+    write, so nothing is changed.
+    """
+    from manifest import load_manifest
+
+    manifest_path = os.path.join(temp_dir, "manifest.json")
+    if os.path.lexists(manifest_path) and not stat.S_ISREG(os.lstat(manifest_path).st_mode):
+        raise ValueError(f"{manifest_path} is not a regular file, so this run does not read it. "
+                         f"Nothing was changed. Move it out of {temp_dir}/ and run again.")
+    existing = _find_existing_chunk_files(temp_dir)
+    try:
+        manifest = load_manifest(temp_dir)
+    except (OSError, ValueError) as e:
+        print(f"Warning: {temp_dir}/manifest.json cannot be read ({e}); "
+              f"checking the chunks against a new split of {input_md}")
+        manifest = None
+    if manifest is not None and not manifest["chunks"]:
+        raise ValueError(f"{manifest_path} lists no chunks, and no split writes such a manifest. "
+                         f"Nothing was changed. Move it out of {temp_dir}/ and run again.")
+    split = None if manifest is not None else split_markdown_structured(input_md, chunk_size)
+    if manifest is None:
+        reference = {name: hashlib.sha256(data).hexdigest() for name, data in split.items()}
+    else:
+        reference = {entry["source_file"]: entry["source_hash"]
+                     for entry in sorted(manifest["chunks"], key=lambda entry: entry["order"])}
+
+    for name in existing:
+        if name in reference:
+            continue
+        if manifest is not None:
+            raise ValueError(
+                f"{name} in {temp_dir}/ is not listed in manifest.json, so it is not a chunk of the "
+                f"split that finished there, and merge_and_build.py, which merges only the chunks "
+                f"manifest.json lists, would leave it out of the book. Nothing was changed. Move {name} "
+                f"out of {temp_dir}/ and run again."
+            )
+        raise ValueError(
+            f"{name} in {temp_dir}/ is not a chunk of {input_md}: this run splits it into "
+            f"{len(split)} chunks, none named {name}, and there is no readable manifest.json. "
+            f"Nothing was changed. Move {name} out of {temp_dir}/ and run again; if it is from an "
+            f"earlier split of this book, set temp_root to another directory to convert it there."
+        )
+
+    to_write = []
+    for name, recorded_hash in reference.items():
+        path = os.path.join(temp_dir, name)
+        state = _chunk_state(path, name in existing)
+        if state is None:
+            if manifest is None:
+                with open(path, 'rb') as f:
+                    if f.read() != split[name]:
+                        raise ValueError(
+                            f"{name} in {temp_dir}/ is not the chunk of that name that this run splits "
+                            f"off {input_md}, and there is no readable manifest.json, so this run cannot "
+                            f"tell whether a split wrote it. Nothing was changed. If {name} is not yours, "
+                            f"move it out of {temp_dir}/ and run again; otherwise set temp_root to "
+                            f"another directory to convert this book there."
+                        )
+            continue
+        if split is None:
+            split = split_markdown_structured(input_md, chunk_size)
+        data = split.get(name)
+        if data is None or hashlib.sha256(data).hexdigest() != recorded_hash:
+            given = (f"this run splits {input_md} into {len(split)} chunks, none named {name}"
+                     if data is None else
+                     f"the chunk of that name that this run splits off {input_md} does not have the "
+                     f"hash manifest.json records for it")
+            raise ValueError(
+                f"{name} in {temp_dir}/ is {state}, and {given}, so it cannot be written again. "
+                f"Nothing was changed. Put {name} back, or set temp_root to another directory to "
+                f"convert this book there."
+            )
+        to_write.append((name, data, name in existing))
+
+    for name, data, replace in to_write:
+        _write_chunk(os.path.join(temp_dir, name), data, replace)
+    chunk_files = _find_existing_chunk_files(temp_dir)
+    if not existing and manifest is None:
+        print(f"Split into {len(chunk_files)} chunks")
+        for filename in chunk_files:
+            print(f"  {filename}: {os.path.getsize(os.path.join(temp_dir, filename))} characters")
+    elif to_write:
+        print(f"Found {len(existing)} existing chunk files; wrote the {len(to_write)} missing or "
+              f"with no content: {', '.join(name for name, _, _ in to_write)}")
+    else:
+        print(f"Skipping markdown splitting - found {len(existing)} existing chunk files")
     if not chunk_files:
         return 0
     create_manifest(temp_dir, chunk_files, input_md)
@@ -1409,10 +2700,7 @@ def _check_strip_page_numbers_cache_conflict(strip_flag, temp_dir, input_md):
     if os.path.exists(input_md):
         blockers.append(input_md)
 
-    existing_chunks = [
-        f for f in glob.glob(os.path.join(temp_dir, 'chunk*.md'))
-        if not os.path.basename(f).startswith('output_')
-    ]
+    existing_chunks = list_chunk_files(temp_dir)
     if existing_chunks:
         blockers.append(f"{len(existing_chunks)} chunk file(s) under {temp_dir}/")
 
@@ -1425,11 +2713,332 @@ def _abort_on_strip_cache_conflict(blockers, temp_dir):
     print("Error: page-number options cannot take effect because cached files exist:")
     for b in blockers:
         print(f"  - {b}")
-    print(f"Delete the cached files (or remove the entire {temp_dir}/ directory) and re-run.")
+    print(f"They act only while input.md is made, which already happened in {temp_dir}/. "
+          f"Run without them to keep using its chunks, or set temp_root to another "
+          f"directory to convert the book again with them.")
     sys.exit(1)
 
 
-def _setup_text_temp_dir(input_file, temp_root=None):
+# =============================================================================
+# Request file, PDF parsers and cover
+# =============================================================================
+
+# SKILL.md's Step 2 command is fixed text. Everything that varies (the book's
+# path, the target language, temp_root, the cover, the parser) reaches this
+# script inside a JSON file the agent writes with its file-writing tool.
+REQUEST_FILE_NAME = "translate-book-request.json"
+STORED_REQUEST_FILE = "request.json"
+_REQUEST_KEYS = ("input", "target_lang", "temp_root", "cover", "parser")
+_REQUEST_MAX_BYTES = 64 * 1024
+INPUT_EXTENSIONS = ('.pdf', '.docx', '.epub') + MARKDOWN_EXTENSIONS + TEXT_EXTENSIONS
+COVER_EXTENSIONS = ('.jpg', '.jpeg', '.png', '.webp', '.gif')
+_LANG_TAG_RE = re.compile(r'[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*')
+
+# Layout-aware PDF parsers, each run as its own fixed executable with the
+# fixed arguments of _parser_argv() and nothing else.
+PARSERS = {
+    "mineru": "mineru-kit",
+    "marker": "marker_single",
+    "docling": "docling",
+}
+PARSED_DIR = "parsed"
+
+
+def normalize_target_lang(value):
+    """Return a language tag such as zh, it, pt-BR or zh-TW (`_` read as `-`); raise ValueError otherwise."""
+    tag = str(value).strip().replace('_', '-')
+    if len(tag) > 35 or not _LANG_TAG_RE.fullmatch(tag):
+        raise ValueError(f"target language {value!r} is not a language code such as zh, it, pt-BR or zh-TW")
+    return tag
+
+
+def check_input_file(path):
+    """Return the absolute path of a convertible input file; raise ValueError otherwise."""
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise ValueError(f"Input file not found: {path}")
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in INPUT_EXTENSIONS:
+        raise ValueError(f"Unsupported file type: {ext or '(none)'}; use PDF, DOCX, EPUB, TXT (.txt), or Markdown (.md, .markdown)")
+    return path
+
+
+def check_cover_file(path):
+    """Return the absolute path of a cover image; raise ValueError otherwise."""
+    path = os.path.abspath(path)
+    if not os.path.isfile(path):
+        raise ValueError(f"Cover image not found: {path}")
+    ext = os.path.splitext(path)[1].lower()
+    if ext not in COVER_EXTENSIONS:
+        raise ValueError(f"Cover image {path} is not one of {', '.join(COVER_EXTENSIONS)}")
+    return path
+
+
+def _reject_duplicate_keys(pairs):
+    keys = [key for key, _ in pairs]
+    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    if repeated:
+        raise ValueError(f"the key(s) {', '.join(map(repr, repeated))} appear more than once")
+    return dict(pairs)
+
+
+def _request_text(data, key, required=False):
+    value = data.get(key)
+    if value is None:
+        if required:
+            raise ValueError(f"{key!r} is required")
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{key!r} must be a string" + ("" if required else " or null"))
+    if not value.strip():
+        raise ValueError(f"{key!r} is empty")
+    bad = next((ch for ch in value if unicodedata.category(ch) in ('Cc', 'Cs')), None)
+    if bad is not None and unicodedata.category(bad) == 'Cs':
+        raise ValueError(f"{key!r} contains the lone surrogate \\u{ord(bad):04x}, which is not "
+                         f"text; rename the file so that its name is valid UTF-8")
+    if bad is not None:
+        raise ValueError(f"{key!r} contains the control character U+{ord(bad):04X}; in JSON, "
+                         f"write each backslash of a path as two backslashes")
+    return value
+
+
+def read_request(path):
+    """Read and check a request file. Returns (raw bytes, request, read_from).
+
+    request has every key of _REQUEST_KEYS: absolute input and cover paths, a
+    normalized target_lang (default zh), a checked temp_root or None, and the
+    parser or None. read_from is the file read, as an Own holding raw.
+    Raises ValueError naming the problem; nothing is created or changed.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        read_from = Own(fd)
+        with open(fd, 'rb', closefd=False) as f:
+            raw = f.read(_REQUEST_MAX_BYTES + 1)
+        read_from.data = raw
+    except FileNotFoundError:
+        raise ValueError(f"cannot read the request file {path}: it does not exist. Write it "
+                         f"before each run: a successful run keeps a copy in the temp directory "
+                         f"as {STORED_REQUEST_FILE} and removes the file it read unless that "
+                         f"changed meanwhile") from None
+    except OSError as e:
+        raise ValueError(f"cannot read the request file {path}: {e.strerror}") from None
+    if len(raw) > _REQUEST_MAX_BYTES:
+        raise ValueError(f"{path} is larger than {_REQUEST_MAX_BYTES} bytes; a request holds a few paths")
+    try:
+        data = json.loads(raw.decode('utf-8-sig'), object_pairs_hook=_reject_duplicate_keys)
+    except UnicodeDecodeError:
+        raise ValueError(f"{path} is not UTF-8 text") from None
+    except json.JSONDecodeError as e:
+        raise ValueError(
+            f"{path} is not valid JSON ({e.msg} at line {e.lineno}, column {e.colno}). Put double "
+            f"quotes around keys and strings, write null rather than None, leave no comma after "
+            f"the last item, and write each backslash of a path as two backslashes."
+        ) from None
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from None
+    try:
+        return raw, _check_request(data), read_from
+    except ValueError as e:
+        raise ValueError(f"{path}: {e}") from None
+
+
+def _check_request(data):
+    if not isinstance(data, dict):
+        raise ValueError('it must hold a JSON object such as {"input": "/path/to/book.epub", "target_lang": "zh"}')
+    if 'parser_args' in data:
+        raise ValueError("'parser_args' is not supported: convert.py runs each parser with fixed "
+                         "arguments only. To use other parser options, run the parser yourself "
+                         "and give convert.py the Markdown file it writes as input, with parser null")
+    unknown = sorted(set(data) - set(_REQUEST_KEYS))
+    if unknown:
+        raise ValueError(f"unknown key(s) {', '.join(map(repr, unknown))}; the keys are {', '.join(_REQUEST_KEYS)}")
+
+    input_file = check_input_file(os.path.expanduser(_request_text(data, 'input', required=True)))
+    target_lang = _request_text(data, 'target_lang')
+    target_lang = normalize_target_lang(target_lang) if target_lang is not None else 'zh'
+    temp_root = _request_text(data, 'temp_root')
+    temp_root = validate_temp_root(temp_root) if temp_root is not None else None
+    cover = _request_text(data, 'cover')
+    cover = check_cover_file(os.path.expanduser(cover)) if cover is not None else None
+
+    parser = data.get('parser')
+    if parser is not None and (not isinstance(parser, str) or parser not in PARSERS):
+        raise ValueError(f"parser {parser!r} is not one of {', '.join(PARSERS)} (or null)")
+    if parser and os.path.splitext(input_file)[1].lower() != '.pdf':
+        raise ValueError(f"parser {parser!r} only reads PDF input")
+    return {
+        "input": input_file,
+        "target_lang": target_lang,
+        "temp_root": temp_root,
+        "cover": cover,
+        "parser": parser,
+    }
+
+
+def check_stored_request(data):
+    """Return data if it is a request as store_request() writes it; raise ValueError otherwise.
+
+    Every key of _REQUEST_KEYS must be there, and nothing else, with the form
+    _check_request() gives it. The files it names need not exist any more.
+    """
+    if not isinstance(data, dict) or set(data) != set(_REQUEST_KEYS):
+        raise ValueError(f"it does not hold exactly the keys {', '.join(_REQUEST_KEYS)}")
+    for key, extensions in (('input', INPUT_EXTENSIONS), ('cover', COVER_EXTENSIONS)):
+        value = data[key]
+        if value is None and key == 'cover':
+            continue
+        if not (isinstance(value, str) and os.path.isabs(value)
+                and os.path.splitext(value)[1].lower() in extensions):
+            raise ValueError(f"its {key} {value!r} is not an absolute path to a "
+                             f"{'/'.join(extensions)} file")
+    try:
+        if normalize_target_lang(data['target_lang']) != data['target_lang']:
+            raise ValueError
+        temp_root = data['temp_root']
+        if temp_root is not None and not (isinstance(temp_root, str)
+                                          and validate_temp_root(temp_root) == temp_root):
+            raise ValueError
+    except ValueError:
+        raise ValueError(f"its target_lang {data['target_lang']!r} or temp_root "
+                         f"{data['temp_root']!r} is not in the form convert.py stores") from None
+    if data['parser'] is not None and not (isinstance(data['parser'], str) and data['parser'] in PARSERS):
+        raise ValueError(f"its parser {data['parser']!r} is not one of {', '.join(PARSERS)} or null")
+    return data
+
+
+def load_stored_request(temp_dir):
+    """The request a successful run stored in temp_dir, or None when there is none.
+
+    Raises ValueError when <temp_dir>/request.json is there but is not a regular
+    file holding a request convert.py stored.
+    """
+    path = os.path.join(temp_dir, STORED_REQUEST_FILE)
+    if not os.path.lexists(path):
+        return None
+    try:
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise ValueError("it is not a regular file")
+        with open(path, 'rb') as f:
+            data = json.loads(f.read(_REQUEST_MAX_BYTES + 1).decode('utf-8'),
+                              object_pairs_hook=_reject_duplicate_keys)
+        return check_stored_request(data)
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{path} is not a request convert.py stored ({e})") from None
+
+
+def _write_atomically(path, data):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or '.', prefix='.tmp.', suffix='.part')
+    written = Own(fd)
+    try:
+        with open(fd, 'wb', closefd=False) as f:
+            f.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        _remove_own_file(tmp, written, same_bytes=False)
+        raise
+    finally:
+        written.close()
+
+
+def store_request(temp_dir, request_path, request, read_from):
+    """Keep the request as <temp_dir>/request.json and remove the file it was read from.
+
+    The checked request is written to a new file inside temp_dir and renamed
+    over request.json, which main() has checked is absent or a request an
+    earlier run stored. The original is removed only if it is still the file
+    this run read (read_from, from read_request()) and holds the bytes it
+    read: a request written meanwhile, for another book or by another run,
+    stays where it is.
+    """
+    stored = os.path.join(temp_dir, STORED_REQUEST_FILE)
+    _write_atomically(stored, (json.dumps(request, indent=2, ensure_ascii=False) + '\n').encode('utf-8'))
+    try:
+        if os.path.samefile(request_path, stored):
+            return
+    except OSError:
+        return
+    _remove_own_file(request_path, read_from)
+
+
+def _parser_argv(parser, executable, pdf, parsed_dir):
+    if parser == "mineru":
+        return [executable, "parse", pdf, "-o", os.path.join(parsed_dir, "book.md")]
+    if parser == "marker":
+        return [executable, pdf, "--output_dir", parsed_dir]
+    return [executable, pdf, "--enrich-formula", "--output", parsed_dir]
+
+
+def _manual_parser_route(parser):
+    fixed = ' '.join(_parser_argv(parser, PARSERS[parser], '<pdf>', '<dir>'))
+    return (f"convert.py runs {PARSERS[parser]} only as `{fixed}`. If your version of it "
+            f"needs other arguments, run {PARSERS[parser]} yourself and give convert.py the "
+            f"Markdown file it writes as input, with parser null.")
+
+
+def _output_tail(log, lines=20):
+    log.seek(0)
+    return ''.join(log.read().decode('utf-8', errors='replace').splitlines(True)[-lines:]).rstrip()
+
+
+def run_parser(parser, input_pdf, temp_dir):
+    """Run a layout-aware parser on the PDF; return (Markdown file, parsed dir) or (None, None).
+
+    The parser gets the fixed arguments of _parser_argv() and writes into
+    <temp_dir>/parsed/, which this function creates and returns as an OwnDir;
+    the caller removes it with remove() once it has read the Markdown. A
+    parsed/ that already exists, even as a symlink or a file, is neither used
+    nor changed. On failure the directory is removed here. Exactly one
+    Markdown file must come out, a regular file inside parsed/.
+    """
+    executable = shutil.which(PARSERS[parser])
+    if not executable:
+        print(f"Error: {PARSERS[parser]} not found; install {parser} or set parser to null")
+        return None, None
+    path = os.path.join(temp_dir, PARSED_DIR)
+    try:
+        parsed = OwnDir.make(path)
+    except FileExistsError:
+        print(f"Error: {path} already exists. The parser writes only into a {PARSED_DIR}/ "
+              f"that this run creates, so that one was neither used nor changed; rename or "
+              f"move it, then run again.")
+        return None, None
+    try:
+        markdown_file = _parse(parser, executable, input_pdf, os.path.abspath(path))
+    except BaseException:
+        parsed.remove()
+        raise
+    if markdown_file is None:
+        parsed.remove()
+        return None, None
+    return markdown_file, parsed
+
+
+def _parse(parser, executable, input_pdf, parsed):
+    argv = _parser_argv(parser, executable, input_pdf, parsed)
+    print(f"Running {PARSERS[parser]}; this can take many minutes.")
+    with tempfile.TemporaryFile() as log:
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT, cwd=parsed)
+        if result.returncode != 0:
+            print(f"Error: {PARSERS[parser]} exited with status {result.returncode}. End of its "
+                  f"output:\n{_output_tail(log)}\n{_manual_parser_route(parser)}")
+            return None
+    root = os.path.realpath(parsed)
+    found = [os.path.join(dirpath, name)
+             for dirpath, _, names in os.walk(parsed)
+             for name in names if name.lower().endswith(MARKDOWN_EXTENSIONS)]
+    usable = [p for p in found if not os.path.islink(p) and os.path.isfile(p)
+              and _is_within(os.path.realpath(p), root)]
+    if len(found) != 1 or len(usable) != 1:
+        listed = ', '.join(repr(os.path.relpath(p, parsed)) for p in sorted(found)) or 'none'
+        print(f"Error: expected one Markdown file from {PARSERS[parser]} in {parsed}, found "
+              f"{listed}. {_manual_parser_route(parser)}")
+        return None
+    return usable[0]
+
+
+def _setup_text_temp_dir(input_file, temp_dir, stem=None):
     """Prepare temp dir for plain-text (TXT) sources.
 
     Writes input.html (minimal passthrough artifact) and input.md (the
@@ -1437,10 +3046,10 @@ def _setup_text_temp_dir(input_file, temp_root=None):
     existing cached-path logic. No Calibre or pandoc needed.
     Returns temp_dir on success, None on failure.
     """
-    temp_dir = build_temp_dir(input_file, temp_root)
     os.makedirs(temp_dir, exist_ok=True)
 
-    stem = os.path.splitext(os.path.basename(input_file))[0]
+    if stem is None:
+        stem = os.path.splitext(os.path.basename(input_file))[0]
     input_html = os.path.join(temp_dir, "input.html")
     input_md = os.path.join(temp_dir, "input.md")
 
@@ -1478,17 +3087,25 @@ def main():
         description="Convert PDF/DOCX/EPUB (via Calibre HTMLZ), Markdown, or TXT (native) to markdown chunks"
     )
     parser.add_argument(
-        "input_file",
+        "input_file", nargs="?",
         help="Input file: PDF, DOCX, or EPUB (converted by Calibre), TXT (read natively), or Markdown (.md/.markdown), "
-             "e.g. the output of a layout-aware PDF parser such as MinerU or Marker",
+             "e.g. the output of a layout-aware PDF parser such as MinerU, Marker or docling",
+    )
+    parser.add_argument(
+        "--request", metavar="FILE",
+        help=f"Read the input file and settings from a JSON request file such as {REQUEST_FILE_NAME} "
+             f"(keys: {', '.join(_REQUEST_KEYS)}) instead of the command line. After a successful "
+             f"conversion a copy is kept as <temp_dir>/{STORED_REQUEST_FILE}, and the file is "
+             f"removed if it still holds what was read.",
     )
     parser.add_argument("-l", "--ilang", default="auto", help="Input language (default: auto)")
-    parser.add_argument("--olang", default="zh", help="Output language (default: zh)")
+    parser.add_argument("--olang", default=None, help="Output language (default: zh)")
     parser.add_argument("--chunk-size", type=int, default=6000, help="Target chunk size in characters (default: 6000)")
     parser.add_argument(
         "--temp-root",
         default=None,
-        help="Directory under which {book_name}_temp/ will be created (default: current working directory)",
+        help="Directory under which <name>_temp/ will be created; its path may hold letters, "
+             "digits, '.', '_', '-' and '/' only (default: current working directory)",
     )
     parser.add_argument(
         "--strip-page-numbers",
@@ -1503,23 +3120,41 @@ def main():
     )
 
     args = parser.parse_args()
-    input_file = args.input_file
+    if args.request and (args.input_file or args.olang is not None or args.temp_root is not None):
+        parser.error("with --request, give the input file, the language and temp_root in the request file")
+    if not args.request and not args.input_file:
+        parser.error("give an input file, or --request with a request file")
 
-    if not os.path.exists(input_file):
-        print(f"Error: Input file not found: {input_file}")
+    try:
+        if args.request:
+            _, request, read_from = read_request(args.request)
+        else:
+            read_from, request = None, {
+                "input": check_input_file(args.input_file),
+                "target_lang": normalize_target_lang(args.olang if args.olang is not None else "zh"),
+                "temp_root": validate_temp_root(args.temp_root) if args.temp_root else None,
+                "cover": None,
+                "parser": None,
+            }
+    except ValueError as e:
+        print(f"Error: {e}")
         sys.exit(1)
 
+    input_file = request["input"]
+    target_lang = request["target_lang"]
+    parser_name = request["parser"]
     file_ext = os.path.splitext(input_file)[1].lower()
     is_markdown = file_ext in MARKDOWN_EXTENSIONS
-    is_text = file_ext == '.txt'
-    if file_ext not in ['.pdf', '.docx', '.epub'] and not is_markdown and not is_text:
-        print(f"Error: Unsupported file type: {file_ext}")
-        sys.exit(1)
+    is_text = file_ext in TEXT_EXTENSIONS
     page_number_flag = args.strip_page_numbers or args.detect_page_numbers
-    if (is_markdown or is_text) and page_number_flag:
+    if (is_markdown or is_text or parser_name) and page_number_flag:
         flag = "--strip-page-numbers" if args.strip_page_numbers else "--detect-page-numbers"
         print(f"Error: {flag} only cleans Calibre output; it does not apply to "
-              f"{'Markdown' if is_markdown else 'TXT'} input.")
+              f"{'TXT' if is_text else 'Markdown'} input or parser output.")
+        sys.exit(1)
+    if parser_name and not shutil.which(PARSERS[parser_name]) and not os.path.exists(
+            os.path.join(build_temp_dir(input_file, request["temp_root"]), "input.md")):
+        print(f"Error: {PARSERS[parser_name]} not found; install {parser_name} or set parser to null")
         sys.exit(1)
     # Only PDFs carry page numbers as text. EPUB page numbers are invisible
     # anchors and Calibre drops DOCX footers, so their digit lines are content.
@@ -1529,114 +3164,109 @@ def main():
         print("=== Plain-Text Source Pipeline (no Calibre needed) ===")
     elif is_markdown:
         print("=== Markdown Import (no Calibre) ===")
+    elif parser_name:
+        print(f"=== PDF Import via {PARSERS[parser_name]} ===")
     else:
         print("=== File Conversion via Calibre HTMLZ ===")
     print(f"Input file: {input_file}")
     print(f"Target chunk size: {args.chunk_size} characters")
-    if args.temp_root:
-        print(f"Temp root: {args.temp_root}")
+    if request["temp_root"]:
+        print(f"Temp root: {request['temp_root']}")
 
+    calibre_path = None
+    if not is_markdown and not is_text and not parser_name and not any(
+            os.path.isfile(os.path.join(d, "input.html")) for d in (
+                build_temp_dir(input_file, request["temp_root"]),
+                legacy_temp_dir(input_file, request["temp_root"]))):
+        calibre_path = require_calibre()
+
+    temp_dir = None
+    succeeded = False
+    scratch = None
     try:
-        temp_dir = build_temp_dir(input_file, args.temp_root)
-        current_fingerprint = source_fingerprint(input_file)
-        _abort_on_source_cache_mismatch(
-            *check_source_cache(temp_dir, current_fingerprint), temp_dir=temp_dir
-        )
+        identity = run_identity(input_file, target_lang, parser_name)
+        try:
+            temp_dir, notes, claim = prepare_temp_dir(input_file, request["temp_root"], identity)
+        except TempDirError as e:
+            print(f"Error: {e}")
+            sys.exit(1)
+        if args.request:
+            try:
+                load_stored_request(temp_dir)
+            except ValueError as e:
+                print(f"Error: {e}. It is not replaced; rename or move it, then run again.")
+                sys.exit(1)
+        for note in notes:
+            print(note)
+        input_md = os.path.join(temp_dir, "input.md")
+        conversion_method = CALIBRE_CONVERSION_METHOD
+        # The copy of the book that conversion reads goes into a directory of
+        # this run's own, outside the temp dir.
+        scratch = OwnDir.make_temp("translate-book-")
 
         if is_text:
-            if not _setup_text_temp_dir(input_file, args.temp_root):
-                sys.exit(1)
-            input_md = os.path.join(temp_dir, "input.md")
-            chunk_count = _do_split_and_manifest(temp_dir, input_md, args.chunk_size)
-            if chunk_count == 0:
-                sys.exit(1)
+            conversion_method = TEXT_CONVERSION_METHOD
+            text_copy = copy_source(input_file, scratch, identity)
             metadata = {'title': os.path.splitext(os.path.basename(input_file))[0]}
-            create_config_file(temp_dir, input_file, args.ilang, args.olang, metadata)
-            _write_source_fingerprint(temp_dir, current_fingerprint)
-            print("Conversion completed successfully!")
-            print(f"Temp directory: {temp_dir}")
-            return
-
-        if is_markdown:
-            input_md = os.path.join(temp_dir, "input.md")
-            with open(input_file, 'r', encoding='utf-8') as f:
+            if not _setup_text_temp_dir(text_copy, temp_dir, stem=metadata['title']):
+                sys.exit(1)
+        elif is_markdown:
+            conversion_method = MARKDOWN_CONVERSION_METHOD
+            markdown_copy = copy_source(input_file, scratch, identity)
+            with open(markdown_copy, 'r', encoding='utf-8') as f:
                 metadata = markdown_metadata(f.read())
             if os.path.exists(input_md):
                 print("Skipping Markdown import - input.md already exists")
-            elif not import_markdown_input(input_file, input_md, temp_dir):
+            elif not import_markdown_input(markdown_copy, input_md, temp_dir, original=input_file):
                 sys.exit(1)
-
-            chunk_count = _do_split_and_manifest(temp_dir, input_md, args.chunk_size)
-            if chunk_count == 0:
-                sys.exit(1)
-
-            create_config_file(temp_dir, input_file, args.ilang, args.olang, metadata,
-                               conversion_method=MARKDOWN_CONVERSION_METHOD)
-            _write_source_fingerprint(temp_dir, current_fingerprint)
-            print("Conversion completed successfully!")
-            print(f"Temp directory: {temp_dir}")
-            print(f"Markdown chunks: {chunk_count} files")
-            return
-
-        calibre_path = find_calibre_convert()
-        if not calibre_path:
-            print("Error: Calibre ebook-convert not found")
-            print("Please install Calibre: https://calibre-ebook.com/")
-            sys.exit(1)
-
-        input_html_path = os.path.join(temp_dir, "input.html")
-
-        if os.path.exists(input_html_path):
-            print(f"Skipping HTMLZ conversion - input.html already exists")
-
-            metadata = {}
-            config_file = os.path.join(temp_dir, "config.txt")
-            if os.path.exists(config_file):
+        elif parser_name:
+            conversion_method = MARKDOWN_CONVERSION_METHOD
+            if os.path.exists(input_md):
+                print("Skipping PDF parsing - input.md already exists")
+                metadata = _config_metadata(temp_dir)
+            else:
+                markdown_file, parsed = run_parser(
+                    parser_name, copy_source(input_file, scratch, identity), temp_dir)
+                if not markdown_file:
+                    sys.exit(1)
                 try:
-                    with open(config_file, 'r', encoding='utf-8') as f:
-                        for line in f:
-                            if '=' in line:
-                                key, value = line.strip().split('=', 1)
-                                if key == 'original_title':
-                                    metadata['title'] = value
-                                elif key == 'creator':
-                                    metadata['creator'] = value
-                                elif key == 'publisher':
-                                    metadata['publisher'] = value
-                                elif key == 'source_language':
-                                    metadata['language'] = value
-                except Exception as e:
-                    print(f"Warning: Could not read metadata from config: {e}")
+                    with open(markdown_file, 'r', encoding='utf-8') as f:
+                        metadata = markdown_metadata(f.read())
+                    if not import_markdown_input(markdown_file, input_md, temp_dir):
+                        sys.exit(1)
+                finally:
+                    parsed.remove()
+                # The parser's own Markdown is gone now; keep its metadata for re-runs.
+                create_config_file(temp_dir, input_file, args.ilang, target_lang, metadata,
+                                   conversion_method=conversion_method, parser=parser_name)
+        elif os.path.exists(os.path.join(temp_dir, "input.html")):
+            input_html_path = os.path.join(temp_dir, "input.html")
+            print(f"Skipping HTMLZ conversion - input.html already exists")
+            metadata = _config_metadata(temp_dir)
+            if 'title' not in metadata:
+                html_title = _html_title(input_html_path)
+                if html_title:
+                    metadata['title'] = html_title
 
-            input_md = os.path.join(temp_dir, "input.md")
             _abort_on_strip_cache_conflict(
                 _check_strip_page_numbers_cache_conflict(page_number_flag, temp_dir, input_md),
                 temp_dir,
             )
             if os.path.exists(input_md):
                 print(f"Skipping HTML to Markdown conversion - input.md already exists")
-            else:
-                if not convert_html_to_markdown(input_html_path, input_md,
-                                                strip_page_numbers=args.strip_page_numbers,
-                                                detect_page_numbers=detect_page_numbers):
-                    sys.exit(1)
-
-            chunk_count = _do_split_and_manifest(temp_dir, input_md, args.chunk_size)
-            if chunk_count == 0:
+            elif not convert_html_to_markdown(input_html_path, input_md,
+                                              strip_page_numbers=args.strip_page_numbers,
+                                              detect_page_numbers=detect_page_numbers):
                 sys.exit(1)
+        else:
+            calibre_path = calibre_path or require_calibre()
 
-            create_config_file(temp_dir, input_file, args.ilang, args.olang, metadata)
-            _write_source_fingerprint(temp_dir, current_fingerprint)
-            print("Conversion completed successfully!")
-            print(f"Temp directory: {temp_dir}")
-            return
-
-        with tempfile.TemporaryDirectory() as extract_dir:
             # Never next to the source: that path may be the user's own
             # <book>.htmlz, which Calibre would overwrite and we would delete.
-            htmlz_name = os.path.splitext(os.path.basename(input_file))[0] + ".htmlz"
-            htmlz_file = os.path.join(extract_dir, htmlz_name)
-            if not convert_to_htmlz(input_file, htmlz_file, calibre_path):
+            extract_dir = scratch.make_dir("htmlz")
+            htmlz_file = os.path.join(extract_dir, "input.htmlz")
+            if not convert_to_htmlz(copy_source(input_file, scratch, identity), htmlz_file,
+                                    calibre_path):
                 sys.exit(1)
 
             html_file, images_dir = extract_htmlz(htmlz_file, extract_dir)
@@ -1645,35 +3275,39 @@ def main():
 
             metadata = extract_metadata_from_htmlz(extract_dir)
 
-            temp_dir = setup_temp_directory(input_file, html_file, images_dir, temp_root=args.temp_root)
-            if not temp_dir:
+            if not setup_temp_directory(temp_dir, html_file, images_dir):
                 sys.exit(1)
+            # Write the metadata now: later steps can fail (no pandoc, say), and
+            # a re-run takes the cached input.html path, which only finds the
+            # book's title and author in config.txt.
+            create_config_file(temp_dir, input_file, args.ilang, target_lang, metadata)
 
             input_html = os.path.join(temp_dir, "input.html")
-            input_md = os.path.join(temp_dir, "input.md")
-
             _abort_on_strip_cache_conflict(
                 _check_strip_page_numbers_cache_conflict(page_number_flag, temp_dir, input_md),
                 temp_dir,
             )
             if os.path.exists(input_md):
                 print(f"Skipping HTML to Markdown conversion - input.md already exists")
-            else:
-                if not convert_html_to_markdown(input_html, input_md,
-                                                strip_page_numbers=args.strip_page_numbers,
-                                                detect_page_numbers=detect_page_numbers):
-                    sys.exit(1)
-
-            chunk_count = _do_split_and_manifest(temp_dir, input_md, args.chunk_size)
-            if chunk_count == 0:
+            elif not convert_html_to_markdown(input_html, input_md,
+                                              strip_page_numbers=args.strip_page_numbers,
+                                              detect_page_numbers=detect_page_numbers):
                 sys.exit(1)
 
-            create_config_file(temp_dir, input_file, args.ilang, args.olang, metadata)
-            _write_source_fingerprint(temp_dir, current_fingerprint)
+        chunk_count = _do_split_and_manifest(temp_dir, input_md, args.chunk_size)
+        if chunk_count == 0:
+            sys.exit(1)
 
-            print("Conversion completed successfully!")
-            print(f"Temp directory: {temp_dir}")
-            print(f"Markdown chunks: {chunk_count} files")
+        create_config_file(temp_dir, input_file, args.ilang, target_lang, metadata,
+                           conversion_method=conversion_method, parser=parser_name)
+        _write_source_fingerprint(temp_dir, identity).close()
+        if args.request:
+            store_request(temp_dir, args.request, request, read_from)
+        succeeded = True
+
+        print("Conversion completed successfully!")
+        print(f"Temp directory: {temp_dir}")
+        print(f"Markdown chunks: {chunk_count} files")
 
     except KeyboardInterrupt:
         print("\nConversion interrupted by user")
@@ -1681,6 +3315,15 @@ def main():
     except Exception as e:
         print(f"Error: {e}")
         sys.exit(1)
+    finally:
+        if scratch is not None:
+            scratch.remove()
+        if temp_dir is not None and not succeeded:
+            release_temp_dir(temp_dir, claim)
+        if temp_dir is not None:
+            claim.close()
+        if read_from is not None:
+            read_from.close()
 
 
 if __name__ == "__main__":
