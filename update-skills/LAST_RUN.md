@@ -9,7 +9,7 @@
   - `deusyu/translate-book` (`cf3862d` → `65d2cc6`): `translate-long-text`의 `SKILL.md`, 기존 스크립트·템플릿 11개 수정과 신규 `calibre_runner.py`, `figure_text.py` 추가를 반영하고 한국어 번역을 갱신했습니다.
   - `leonxlnx/taste-skill`, `Leonxlnx/imagegen-skills`, `anthropics/skills`, `ctxrs/ctx` 4곳은 스킬 경로에 변경이 없었습니다. `README.md` 출처 커밋을 갱신했습니다.
 - 로컬 조정: `translate-long-text`의 네이티브 `.txt` 입력 처리, `translate-long-text` 식별자 표기, 한국어 서명·강조 표기 및 번역자 표기 안내를 보존했습니다. 원본의 `tests/`와 `assets/poster/style.md`는 가져오지 않았습니다.
-- 검증: 스킬 42개 `SKILL.md` frontmatter 파싱 및 `name`·폴더명 일치, `agents/openai.yaml` 16개 파싱, 변경 Python 스크립트 12개(`review_pr.py` + `translate-long-text/scripts/*.py`) `py_compile`, 변경 문서 상대 링크, `git diff --check`를 확인했습니다. `translate-long-text`는 원본 테스트 스위트 603개 중 600 통과, 2 건너뜀, 1 실패(로컬 `pandoc 2.19.2`의 Pandoc 3 `Figure` AST 미지원으로 수정 없는 원본 `65d2cc6`에서도 동일 실패 확인)였고, TXT 변환 스모크 테스트 4건은 모두 통과했습니다.
+- 검증: 스킬 42개 `SKILL.md` frontmatter 파싱 및 `name`·폴더명 일치, README 목록 42개와 총계 일치, `agents/openai.yaml` 16개 파싱, 변경 Python 스크립트 12개(`review_pr.py` + `translate-long-text/scripts/*.py`) `py_compile`, 변경 문서 상대 링크, `git diff --check`를 확인했습니다. `translate-long-text`는 `pandoc 3.12.1` 환경에서 원본 테스트 스위트 641개 중 639 통과, 2 건너뜀, 실패 0건이었고, TXT 변환 스모크 테스트 4건도 모두 통과했습니다.
 - 공개 파일 점검: 변경 파일 33개에서 인증 정보·개인 홈 경로·사설 IP 후보를 검색해 해당 없음을 확인했습니다. 파일 내용과 별개로 Git 작성자 메타데이터는 기존 설정을 그대로 썼고 수정하지 않았습니다.
 
 ## 확인한 원본 기준
