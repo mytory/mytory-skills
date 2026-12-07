@@ -36,8 +36,23 @@
   h2 + .lead { margin-top:0; }
   .lead { color:var(--muted); }
   code { background:var(--soft); padding:1px 6px; border-radius:4px; font:.9em var(--mono); }
-  pre.code-diff { margin:8px 0 0; padding:12px 14px; overflow-x:auto; border:1px solid var(--line); border-radius:6px; background:var(--soft); font:.85rem/1.55 var(--mono); }
-  pre.code-diff code { background:none; padding:0; font:inherit; }
+  pre.code-diff { margin:8px 0 0; padding:12px 0; overflow-x:auto; border:1px solid var(--line); border-radius:6px; background:var(--soft); font:.85rem/1.55 var(--mono); }
+  pre.code-diff code { display:inline-block; min-width:100%; /* 가로 스크롤해도 줄 배경이 끝까지 */ background:none; padding:0; font:inherit; }
+  .diff-line { display:block; padding:0 14px; }
+  .diff-add { background:var(--ok-soft); } .diff-add .diff-sign { color:var(--ok); }
+  .diff-del { background:var(--bad-soft); } .diff-del .diff-sign { color:var(--bad); }
+  .diff-hunk { color:var(--muted); }
+  /* 문법 색(highlight.js 토큰). 배경은 위 diff 줄 색을 쓴다 */
+  :root { --syn-keyword:#8a2fb5; --syn-string:#1a6b2e; --syn-number:#0b56a8; --syn-comment:#576273; --syn-title:#8a4b00; --syn-type:#00707a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --syn-keyword:#d2a8ff; --syn-string:#a5d6a7; --syn-number:#79c0ff; --syn-comment:#9aa5b5; --syn-title:#ffb86b; --syn-type:#7ee0d6; }
+  }
+  .hljs-keyword, .hljs-selector-tag, .hljs-doctag { color:var(--syn-keyword); }
+  .hljs-string, .hljs-regexp, .hljs-symbol { color:var(--syn-string); }
+  .hljs-number, .hljs-literal, .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-template-variable { color:var(--syn-number); }
+  .hljs-comment, .hljs-quote { color:var(--syn-comment); font-style:italic; }
+  .hljs-title, .hljs-section, .hljs-name, .hljs-selector-id, .hljs-selector-class { color:var(--syn-title); }
+  .hljs-type, .hljs-built_in, .hljs-meta { color:var(--syn-type); }
   ul, ol { padding-left:1.3em; } li { margin:4px 0; }
 
   /* 머리말: 제목과 위험도 꼬리표 */
@@ -167,7 +182,9 @@
   <p>{{직접 봐야 하는 이유. 예) 예외 시 권한 없음으로 처리하는 분기, 테스트로 다 못 덮음}}</p>
   <details>
     <summary>핵심 코드 diff 보기 ({{N}}줄)</summary>
-    <pre class="code-diff"><code>{{전체가 아니라 이 항목에서 직접 검토해야 하는 핵심 diff 발췌}}</code></pre>
+    <!-- unified diff를 @@ 줄부터 붙인다(맥락 줄은 앞에 공백 한 칸). <·>·&는 &lt; &gt; &amp;로 바꾼다.
+         language-* 값은 highlight.js 이름(java, php, javascript, typescript, sql, xml, css, python, bash 등). 모르면 class를 지운다(줄 색만). -->
+    <pre class="code-diff"><code class="language-{{java}}">{{전체가 아니라 이 항목에서 직접 검토해야 하는 핵심 diff 발췌}}</code></pre>
   </details>
 </li>
 </ul>
@@ -292,7 +309,29 @@
   <img data-image-full alt="">
   <p class="image-viewer-caption" data-image-caption></p>
 </dialog>
+<!-- 핵심 코드 diff의 문법 색. 못 불러와도(오프라인) +·- 줄 색은 남는다. 핵심 코드 diff가 없으면 이 태그를 지운다. -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.12.0/highlight.min.js" integrity="sha384-wjfDDhOPPdjtva8vWBhWeVprSpmxisEu5aYT3q1JyACqXpdKpo3PWZTMVq24MBix" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
+(() => {
+  const escape = text => text.replace(/[&<>]/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'})[c]);
+  document.querySelectorAll('pre.code-diff > code').forEach(code => {
+    const rows = code.textContent.replace(/\n$/, '').split('\n');
+    const kinds = rows.map(row => row.startsWith('@@') ? 'hunk' : row[0] === '+' ? 'add' : row[0] === '-' ? 'del' : 'ctx');
+    const body = rows.filter((row, i) => kinds[i] !== 'hunk').map(row => row.slice(1)).join('\n');
+    const language = [...code.classList].find(name => name.startsWith('language-'))?.slice(9);
+    const html = language && window.hljs?.getLanguage(language) ? hljs.highlight(body, {language, ignoreIllegals: true}).value : escape(body);
+    // 여러 줄에 걸친 토큰(주석·문자열)은 줄 끝에서 span을 닫고 다음 줄에서 다시 연다.
+    let open = [];
+    const lines = html.split('\n').map(line => {
+      const start = open.join('');
+      line.match(/<span[^>]*>|<\/span>/g)?.forEach(tag => tag === '</span>' ? open.pop() : open.push(tag));
+      return start + line + '</span>'.repeat(open.length);
+    });
+    code.innerHTML = rows.map((row, i) => kinds[i] === 'hunk'
+      ? `<span class="diff-line diff-hunk">${escape(row)}</span>`
+      : `<span class="diff-line diff-${kinds[i]}"><span class="diff-sign">${escape(row[0] || ' ')}</span>${lines.shift()}</span>`).join('');
+  });
+})();
 (() => {
   document.querySelectorAll('[data-video-seek]').forEach(button => {
     button.addEventListener('click', () => {
