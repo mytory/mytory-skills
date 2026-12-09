@@ -32,16 +32,18 @@ description: 주제에 맞는 학술 논문을 찾아 선정 기준과 확인 �
 - **서베이부터** 찾습니다. 서베이의 분류 체계를 하위 주제 구분으로 쓰고, 서베이가 많이 인용한 논문을 후보로 올립니다.
 - 검색어는 **주제어로** 씁니다. 이미 아는 논문 제목만 넣으면 확인 검색이 되어 모르던 논문이 나오지 않습니다. 아는 논문은 4단계에서 확인합니다.
 - 하위 주제마다 **반박·재검토 논문**을 함께 찾습니다(검색어에 rebuttal, revisiting, critique 등).
-- 검색 도구: 웹 검색, arXiv, Google Scholar, Semantic Scholar. 독립적인 검색은 한 번에 병렬로 보냅니다.
+- 검색 도구: 웹 검색, arXiv, Semantic Scholar, OpenAlex. 한국어 논문이 기준에 들면 RISS·KCI·DBpia도 찾습니다. Google Scholar는 자동 접근을 막는 경우가 많아 다른 도구로 찾습니다. 독립적인 검색은 한 번에 병렬로 보냅니다.
 
 완료 기준: 정한 하위 주제마다 후보가 있고, 그중 최소 하나는 주제어 검색에서 나왔다.
 
 ## 4. 하나씩 확인하기
 
-후보마다 원문 페이지(arXiv, 학회, DOI)를 열어 제목·저자·연도·식별자(arXiv 번호나 DOI)·게재처를 확인합니다. 인용 수가 기준에 있으면 Semantic Scholar API로 확인합니다.
+후보마다 원문 페이지(arXiv, 학회, DOI)를 열어 제목·저자·연도·식별자(arXiv 번호나 DOI)·게재처를 확인합니다. 5단계에 쓸 핵심 주장도 이때 초록에서 가져옵니다. DOI가 있으면 Crossref로 서지 정보를 확인할 수 있습니다. 인용 수가 기준에 있으면 Semantic Scholar나 OpenAlex API로 확인합니다. Semantic Scholar는 키 없이 호출하면 429(요청 한도 초과)가 자주 나므로, 그때는 OpenAlex로 확인하고 둘 다 실패하면 인용 수를 미확인으로 둡니다.
 
 ```bash
+curl -s "https://api.crossref.org/works/10.1038/nature14539"
 curl -s "https://api.semanticscholar.org/graph/v1/paper/arXiv:2401.11817?fields=title,year,venue,citationCount"
+curl -s "https://api.openalex.org/works/doi:10.1038/nature14539?select=title,publication_year,cited_by_count"
 ```
 
 기억으로 떠올린 논문도 같은 확인을 거칩니다. 확인하지 못한 논문은 빼거나 **미확인**으로 표시합니다. 2단계 기준에 맞지 않는 후보는 뺍니다.
