@@ -32,7 +32,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 
 스킬 폴더의 스크립트와 참고 자료도 함께 설치됩니다. 스킬에서 사용하는 외부 도구와 API 인증은 각 `SKILL.md`의 안내에 따라 별도로 준비해야 합니다.
 
-## 📂 스킬 목록 (총 42개)
+## 📂 스킬 목록 (총 43개)
 
 <details>
 <summary><strong>🛠️ 개발 워크플로우</strong></summary>
@@ -62,6 +62,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 | [codebase-design](codebase-design/) | 코드베이스의 설계 선택지를 비교하고 구체화 |
 | [web-design-guidelines](web-design-guidelines/) | 최신 Web Interface Guidelines로 UI 코드의 접근성·UX 규칙 준수 검토 |
 | [form-ux](form-ux/) | 폼 화면(form·input·검증·에러 표시·모바일 가상 키보드) 사용성 기준 안내 (자작) |
+| [ux-review-gate](ux-review-gate/) | 프론트엔드 작업에서 구현 전 기획과 구현 후 결과를 서브 에이전트가 UX 관점으로 검토한 뒤 코드 리뷰로 넘기는 절차 (자작) |
 
 </details>
 
