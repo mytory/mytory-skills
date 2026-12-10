@@ -62,7 +62,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 | [codebase-design](codebase-design/) | 코드베이스의 설계 선택지를 비교하고 구체화 |
 | [web-design-guidelines](web-design-guidelines/) | 최신 Web Interface Guidelines로 UI 코드의 접근성·UX 규칙 준수 검토 |
 | [form-ux](form-ux/) | 폼 화면(form·input·검증·에러 표시·모바일 가상 키보드) 사용성 기준 안내 (자작) |
-| [ux-review-gate](ux-review-gate/) | 프론트엔드 작업에서 구현 전 기획과 구현 후 결과를 서브 에이전트가 UX 관점으로 검토한 뒤 코드 리뷰로 넘기는 절차 (자작) |
+| [ux-review-gate](ux-review-gate/) | 프론트엔드 작업에서 UX·접근성 기준을 설계·구현에 반영하고 코드 리뷰 전에 완성본을 UX 관점으로 검수하는 절차 (자작) |
 
 </details>
 
@@ -72,7 +72,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 | 스킬 | 설명 |
 |------|------|
 | [edit-article](edit-article/) | 글 편집 — 명확성, 간결성, 섹션 구조 개선 |
-| [report-notice-writing](report-notice-writing/) | 보고·공지·다른 팀 공유 문서를 쉬운 말로 — 참조 대신 풀어 쓰기, 요청은 평서문, 용어 풀기, 전후 예시와 점검표 (자작) |
+| [report-notice-writing](report-notice-writing/) | 보고·공지·다른 팀 공유 문서를 쉬운 말로 — 참조 대신 풀어 쓰기, 요청은 평서문, 용어 풀기, 전후 예시 (자작) |
 | [to-spec](to-spec/) | 대화 컨텍스트를 구현 명세로 정리 |
 | [to-tickets](to-tickets/) | 계획/명세를 작업 가능한 티켓으로 분해 등록 |
 | [request-refactor-plan](request-refactor-plan/) | 리팩터링 계획 수립 및 GitHub 이슈 등록 |
