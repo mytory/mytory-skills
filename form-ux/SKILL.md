@@ -13,7 +13,7 @@ description: 폼 화면(Blade·Vue의 form, input, 검증, 에러 표시)을 새
 2. 새로 만들면 원문 기준대로 작성하고, 기존 폼 수정이면 요청과 관련된 필드만 고친다. 무관한 필드의 위반은 고치지 말고 보고한다.
 3. 검증 에러 표시를 브라우저에서 확인한다. 에러가 났는데 아무 안내 없이 제출이 막히는 경로가 없어야 한다.
 
-## 이 프로젝트 적용
+## 프레임워크별 적용 (Laravel · Tailwind 사용 시)
 
 - 서버 검증 실패(Laravel `$errors`)도 원문의 에러 표시 기준대로 필드 옆에 명료하게 보여 주고, 입력값을 `old()`로 유지한다.
-- `:user-invalid` 스타일은 Tailwind의 `user-invalid:` 변형으로 옮길 수 있는지 `css-development` 스킬 기준으로 판단한다.
+- Tailwind CSS를 쓰면 `:user-invalid` 스타일에 `user-invalid:` 변형을 활용할 수 있는지 확인한다.

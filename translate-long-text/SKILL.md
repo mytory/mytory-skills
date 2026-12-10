@@ -275,7 +275,7 @@ stdout을 캡처하세요. CLI는 프롬프트에 바로 넣을 수 있는 읽�
 
 - Calibre용 사전 준비 스크립트가 `* { text-decoration: none !important; }` 같은 전역 규칙을 넣으면 **em의 밑줄까지 지운다.** 링크 밑줄만 없애려면 `a { text-decoration: none !important }`로 한정한다.
 - 원문에서 강조한 `<u>...</u>`는 Calibre가 밑줄 없는 `<span>`으로 바꿔 버린다. 밑줄 강조는 **`*em*`(→`<em>`)으로 마크다운에 남기고** CSS `em, i { font-style: normal; text-decoration: underline; }`로 표시하는 편이 안전하다.
-- DOCX는 Calibre가 `<em>`을 캐릭터 스타일(rStyle) 없이 평문 run으로 떨어뜨리는 경우가 있어, 변환 후 `word/document.xml`에서 강조 run을 찾아 `<w:u w:val="single"/>`를 주입해야 할 수 있다(`epub-for-ridi`의 `fix_docx_bold.py --em-underline` 참조).
+- DOCX는 Calibre가 `<em>`을 캐릭터 스타일(rStyle) 없이 평문 run으로 떨어뜨리는 경우가 있어, 변환 후 `word/document.xml`에서 강조 run을 찾아 `<w:u w:val="single"/>`를 주입해야 할 수 있다(`epub-build`의 `fix_docx_bold.py --em-underline` 참조).
 - 변환 후 실제 산출물에서 `text-decoration: underline` 규칙과 강조 run이 살아 있는지 검사한다. HTML 단계에서 통과해도 변환기가 지울 수 있다.
 
 ### 하위 에이전트용 번역 프롬프트

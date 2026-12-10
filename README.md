@@ -127,7 +127,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 | 스킬 | 설명 |
 |------|------|
 | [translate-long-text](translate-long-text/) | 병렬 하위 에이전트로 긴 글(PDF/DOCX/EPUB/TXT/MD) 번역 |
-| [epub-for-ridi](epub-for-ridi/) | 리디북스용 EPUB 생성·검증·보정 — NCX 누락, 제목 위계, 왼쪽 정렬 (자작) |
+| [epub-build](epub-build/) | Pandoc·Calibre 기반 EPUB 생성·검증·보정 — 목차(NCX), 제목 위계, 한국어 강조·따옴표, 리디북스·국내 뷰어 호환 (자작) |
 | [md-to-docx](md-to-docx/) | 한국어 md를 pandoc으로 docx 변환 — 뒤집힌 여는 따옴표 바로잡기, 목록 불릿·간격 정리, 기준 서식 파일, 그림·따옴표 점검 (자작) |
 
 </details>
