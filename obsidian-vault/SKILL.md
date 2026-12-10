@@ -7,53 +7,13 @@ description: Obsidian 볼트에서 노트를 검색, 생성, 관리하며 위키
 
 ## 볼트 위치
 
-`/mnt/d/Obsidian Vault/AI Research/`
+사용자가 볼트 경로를 지정했거나 프로젝트 설정(`AGENTS.md`, `CLAUDE.md`, 환경 변수 등)에 적혀 있으면 그 경로를 쓴다. 알 수 없으면 작업 전에 사용자에게 볼트 경로를 확인한다.
 
-대부분 루트에 평면적으로 배치.
+기존 볼트의 폴더 구조·파일명 관례를 먼저 살피고 따른다. 별도 관례가 없으면 아래 평면 구조와 위키링크 방식을 기본으로 쓴다.
 
-## 네이밍 규칙
+## 기본 구조와 링크
 
-- **색인 노트**: 관련 주제 집계 (예: `Ralph Wiggum Index.md`, `Skills Index.md`, `RAG Index.md`)
-- 모든 노트명은 **Title Case**
-- 폴더로 정리하지 않음 — 대신 링크와 색인 노트 사용
-
-## 링크
-
-- Obsidian `[[wikilinks]]` 문법 사용: `[[노트 제목]]`
-- 노트 하단에 의존성/관련 노트로 연결
-- 색인 노트는 단순히 `[[wikilinks]]` 목록
-
-## 작업 흐름
-
-### 노트 검색
-
-```bash
-# 파일명으로 검색
-find "/mnt/d/Obsidian Vault/AI Research/" -name "*.md" | grep -i "키워드"
-
-# 내용으로 검색
-grep -rl "키워드" "/mnt/d/Obsidian Vault/AI Research/" --include="*.md"
-```
-
-또는 볼트 경로에 직접 Grep/Glob 도구 사용.
-
-### 새 노트 생성
-
-1. 파일명에 **Title Case** 사용
-2. 학습 단위로 내용 작성 (볼트 규칙에 따름)
-3. 하단에 관련 노트로의 `[[wikilinks]]` 추가
-4. 번호가 매겨진 시퀀스의 일부라면 계층적 번호 체계 사용
-
-### 관련 노트 찾기
-
-볼트 전체에서 `[[노트 제목]]`을 검색하여 백링크 찾기:
-
-```bash
-grep -rl "\\[\\[노트 제목\\]\\]" "/mnt/d/Obsidian Vault/AI Research/"
-```
-
-### 색인 노트 찾기
-
-```bash
-find "/mnt/d/Obsidian Vault/AI Research/" -name "*Index*"
-```
+- **평면 배치**: 깊은 폴더 계층 대신 `[[wikilinks]]`와 색인(Index) 노트로 연결한다.
+- **색인 노트**: 관련 주제를 `[[노트 제목]]` 목록으로 묶는 허브 노트(예: `RAG Index.md`).
+- **백링크 연결**: 새 노트를 만들 때 하단에 관련 노트로의 `[[wikilinks]]`를 추가하고, 해당 주제의 색인 노트가 있으면 목록에 연결한다.
+- 검색과 백링크 조회는 파일 검색·내용 검색 도구로 `*.md`와 `[[노트 제목]]`을 찾는다.

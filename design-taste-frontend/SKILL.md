@@ -1,16 +1,8 @@
 ---
 name: design-taste-frontend
 description: >-
-  tasteskill 2.5.1. AI가 만든 티가 나는 프런트엔드를 걸러 내는 스킬로, figma.com과 x.ai 수준의
-  전문 기업 웹사이트를 만듭니다. 쉬운 문구와 고유한 목소리, 하나의 시스템, 화면당 섹션 하나,
-  같은 좌우 가장자리, 실제 사진과 실제 제품 UI(고객에게 사진이 없으면 사용권이 있는 대체 사진,
-  제품 렌더는 브리프가 3D를 요구할 때만), 모든 페이지의 히어로 등장 효과와 뽑은 모먼트 한두 개,
-  기술·게임·소프트웨어 페이지에만 쓰는 셰이더 효과와 장면, 조용한 마이크로 인터랙션을 갖추고,
-  이를 실제 브라우저에서 강제하는 검사기와 마무리 게이트를 씁니다. 랜딩페이지,
-  회사·제품·쇼핑몰·카페·호텔·스튜디오·SaaS·AI·개발자 도구·게임 사이트를 만들거나
-  디자인·리디자인·스타일 변경·다듬기·품질 검토를 할 때 사용합니다. 정적 HTML/CSS로 만들 때도,
-  기존 React·Next.js·Vue·Svelte·Astro·Tailwind 프로젝트 안에서 만들 때도 적용합니다. "AI가 만든 것 같다", "템플릿 같다",
-  "밋밋하다", "고급스럽게", "디자인을 다듬어줘"라는 말에도 사용합니다.
+  tasteskill 2.5.1. 전용 에셋 키트와 실제 브라우저 검사기·마무리 게이트를 사용해 회사·제품·SaaS·AI·개발자 도구·게임·쇼핑몰·카페·호텔·스튜디오 등 완성형 웹사이트를 제작·리디자인합니다.
+  정적 HTML/CSS 또는 React·Next.js·Vue·Svelte·Astro·Tailwind 프로젝트에서 "AI가 만든 것 같다", "템플릿 같다", "기업 사이트 수준으로 다듬어줘" 요청에 사용합니다.
 hooks:
   Stop:
     - hooks:
@@ -131,7 +123,7 @@ hooks:
 
 ## 3. 어떤 페이지에 무엇을 쓰는가
 
-페이지가 쓰는 모든 자산군의 레퍼런스를 먼저 엽니다. 대시(-)는 절대 쓰지 않는다는 뜻입니다.
+해당 자산이나 단계를 다룰 때 표의 레퍼런스를 엽니다. 대시(-)는 그 업종에서 쓰지 않는 자산입니다.
 
 | 필요 | 자산 | 소프트웨어, 게임 | 하드웨어 | 제품, 서비스 | 장소 | 레퍼런스 |
 |---|---|---|---|---|---|---|
@@ -154,8 +146,7 @@ hooks:
 | 큰 장면 | `assets/scenes` | 0-1개 | 0-1개 | - | - | `scenes.md` |
 | 속도와 무게 | `scripts/perf.mjs` | 예 | 예 | 예 | 예 | `perf.md` |
 
-첫 페이지를 만들기 전에 `copy.md`, `copy-voice.md`, `system.md`, `layout-v4.md`, `sections.md`를 전부
-읽습니다.
+필요한 레퍼런스는 작업 단계(문구→레이아웃→섹션→검사)에 맞춰 열어 봅니다.
 
 ## 4. 진행 순서
 
@@ -243,15 +234,7 @@ hooks:
    (`system.md`의 양식). 크레딧: 마크업이 사진을 쓰고 난 뒤 `photos.mjs credits`가 만드는 푸터 한 줄입니다
    (페이지를 읽습니다). 히어로의 타일은 `shoot.mjs`에서 `share.jpg`로 페이지 옆에 복사합니다.
 
-6. **검사하고 봅니다.** 이 스킬의 스크립트만 씁니다. 각 스크립트는 CPU의 WebGL을 켠 헤드리스 Chrome 하나를
-   돌리고 자기 PID로 닫으며, 한 번에 하나씩 10분 타임아웃으로 포그라운드에서 실행합니다. 백그라운드,
-   창이 뜨는 브라우저, 브라우저 도구로는 절대 돌리지 않습니다.
-   각 스크립트는 페이지 파일을 127.0.0.1의 http로 직접 서빙하므로(`file://`은 절대 쓰지 않음) 서버가
-   필요 없습니다. 링크가 사이트 루트에서 시작하는 빌드된 페이지(`/_astro/page.css`)는 `--root`에 빌드
-   폴더(`dist`)를 넘깁니다.
-   `--profile <dir>`은 Chrome 프로필입니다. OS 임시 폴더나 프로젝트의 `.taste-skill` 폴더
-   (`.taste-skill/chrome-check`)에 자기 폴더를 두고, 프로젝트 밖은 절대 안 됩니다(`../` 금지). 밖으로
-   나가는 상대 경로는 `.taste-skill/chrome-<script>`로 대체됩니다. 그런 다음 실행합니다.
+6. **검사하고 봅니다.** 이 스킬의 스크립트들은 CPU WebGL을 켠 헤드리스 Chrome을 127.0.0.1 로컬 HTTP로 직접 서빙해 실행합니다(`file://` 대신 로컬 서빙 사용). 링크가 사이트 루트에서 시작하는 빌드된 페이지(`/_astro/page.css`)는 `--root`에 빌드 폴더(`dist`)를 넘깁니다. `--profile <dir>`은 OS 임시 폴더나 프로젝트의 `.taste-skill/chrome-<script>`처럼 프로젝트 내부/임시 경로를 씁니다(`../`로 프로젝트 밖 경로 지정 불가).
 
    ```bash
    node <skill>/scripts/copy-lint.mjs index.html --kind <kind>
@@ -261,30 +244,13 @@ hooks:
    node <skill>/scripts/perf.mjs index.html --profile <dir>
    ```
 
-   1024, 820x1180, 768x1024, 390도 촬영합니다. `check.mjs`의 모든 발견은 페이지를 실패시킵니다
-   (`--no-stress` 금지). copy-lint는 브라우저를 열지 않고 1초 안에 끝납니다. 모든 FAIL을 고치고
-   (copy-lint WARN도 고치거나 남기는 이유를 밝힙니다) 문구를 소리 내어 읽고(`copy-voice.md` 6절), 다시
-   촬영해 모든 스크린샷을 체크리스트와 대조해 읽습니다. 수정 라운드에서는 `consistency.mjs --quick
-   --widths 1440,390`을 돌립니다. 그런 다음 게이트를 돌립니다. 게이트는 매번 1440과 390에서 검사기를
-   돌리고, 320에서 페이지를 훑으며 넘침, 겹침, 탭 크기를 보고, copy-lint를 실행하며 그 FAIL은 검사기의
-   FAIL처럼 막습니다.
+   FAIL을 고치고 수정 라운드에서는 `consistency.mjs --quick --widths 1440,390`으로 빠르게 재확인합니다. 최종 완료 확인으로 게이트를 실행합니다(최대 3라운드):
 
    ```bash
    node <skill>/scripts/gate.mjs index.html
    ```
 
-   게이트가 나열한 것을 고치고 마지막 줄이 `GATE: PASS` 또는 `GATE: OPEN`이 될 때까지 다시 돌리며,
-   최대 세 라운드입니다(Claude Code에서는 끝낼 때도 자동으로 돌며, 첫 게이트 실행 전의 중단은
-   라운드가 아니고, 막힌 뒤 사용자에게 무언가 물으려면 다시 한 번 멈추기만 하면 됩니다). 사용자가
-   멈추라고 하거나 페이지를 있는 그대로 내보내라고 하면 `gate.mjs --done "<what they said>"`를
-   실행하고(`GATE: DONE`) 열려 있는 FAIL을 보고합니다.
-   `GATE: SETUP`(페이지가 아직 없음, 프레임워크의 소스 셸, 로컬이 아닌 페이지)은 브라우저가 열 수 있는
-   것을 켜고(1단계) 다시 돌립니다. `GATE: ERROR`(검사를 돌리지 못함)나 `GATE: OFF`는 그 줄을 보고서에
-   넣고 끝내며 다시 돌리지 않습니다. 키트의 파일을 고치거나 검사기에서 무언가를 숨기는 일은 절대
-   하지 않습니다. 오탐이라고 판단한 FAIL은 이유와 함께 `.taste-skill/waivers.json`에서 면제하며, 검사를
-   속여서 고치지 않습니다(`references/gate.md`). 고객 자신의 문구 가운데 copy-lint가 FAIL로 잡은
-   단어는 건별로 면제하며 브리프를 이유로 씁니다(로고나 제목에 적힌 고객 이름 안의 단어는 세지 않고
-   WARN 하나로 처리합니다).
+   `GATE: PASS` 또는 `GATE: OPEN`이 나올 때까지 지적 항목을 고칩니다. 사용자가 있는 그대로 내보내라고 하면 `gate.mjs --done "<사유>"`를 실행하고 열린 FAIL을 보고합니다. `GATE: ERROR`·`GATE: OFF`는 그대로 보고하고 재시도하지 않습니다. 키트 파일(`assets/`, `scripts/`)을 고쳐 검사를 우회하지 않고, 오탐 FAIL만 이유와 함께 `.taste-skill/waivers.json`에 면제 등록합니다(`references/gate.md`). 검사 ID별 상세 기준은 [references/checklist.md](references/checklist.md)를 참고합니다.
 
 7. **보고합니다.** `GATE:` 줄을 먼저 쓰고, 이어서 모든 면제와 그 이유, 열려 있는 모든 FAIL을 씁니다.
    업종, 뽑기 결과(팔레트와 그것이 맞는 이유, 짝짓기, 히어로, 바탕, 효과, 모먼트, 장면), 한 줄로 쓴
@@ -293,84 +259,13 @@ hooks:
    앞으로 정해질 정식 도메인, 고객이 제공해야 하는 사진과 아트(대체 사진 프레임 전부 포함, 라이브러리와
    실시간 검색), 고객 슬롯마다 그 파일과 대체물을 적습니다.
 
-## 5. 체크리스트
+## 5. 피해야 할 것
 
-각 줄에 해당 검사를 적습니다. `consistency.mjs` id는 대괄호, `check.mjs` 발견은 중괄호, `perf.mjs`
-행은 그대로 씁니다. 마지막 줄은 눈으로 보는 것입니다.
-
-- **첫 화면:** 무엇을 파는지, 누구에게 또는 어디서 파는지를 확실한 사실 하나와 함께 말합니다
-  [copy-headline, copy-fact]. 히어로가 모든 너비에서 첫 화면을 혼자 채우고 주요 버튼이 그 안에 있습니다
-  [hero-screen, hero-fill, fold-action, fold-cut] {hero-fold}.
-- **화면당 섹션 하나:** 모든 섹션이 1화면 또는 2화면이고, h2가 먼저이며 위쪽에 정렬되고, 이웃 섹션의
-  제목이나 사진이 자기 타일에 들어오지 않으며, 휑한 곳이 없고, 반쯤 빈 섹션이 없습니다
-  [section-height, one-section, one-heading, section-air, one-screen, section-gaps, empty-area]
-  {screen-short, screen-height, sparse, neighbour, neighbour-ground}.
-- **같은 가장자리:** 모든 블록이 `.wrap` 선이나 그리드 열에 맞고, 한쪽으로 삐져나간 것이 없으며, 가로
-  스크롤이 없습니다 [container-edges, row-lines, split-pair, off-grid, right-edge, col-edge, spill,
-  off-viewport, stagger, top-stagger] {edge-left, edge-right, spill, bleed-one-side, one-sided, lines}.
-- **모든 시각 요소가 그려집니다.** 1440, 1024, 768, 390에서 그렇고, 거부된 효과는 정지 대체 이미지를
-  보여 줍니다 [visual-empty, empty-visual, gl-fallback, shader-lint, no-visual, photo-weight].
-- **캡션이 없습니다.** 사진을 설명하거나 변명하거나 이름 붙이는 캡션이 없고, 크레딧은 푸터 한 줄에
-  있습니다 [visual-caption, caption, credit-wall, photo-credit]. 자리 표시자, 샘플 안내, 출력된
-  `.example` 주소가 없습니다 [placeholder, sample-label].
-- **업종에 맞는 것들:** tech가 아니면 효과 바탕, 프린트, 장면이 없고 뽑은 사진 중심·글자 중심
-  모먼트만 있습니다(WebGL은 브리프가 요구한 제품 렌더에만) [effect-kind, effects-fit, photo-print].
-  대상 자체가 보입니다. 제품은 크게, 통째로, 많아야 세 섹션에서, 매번 새 사진으로 [product-shown,
-  same-object, photo-repeat]. 브리프가 말한 각 자산은 자기 슬롯에 있고, 게임은 이름과 키 아트로 보이는
-  세계관, 코드 리뷰 도구는 diff, 소프트웨어는 `app-frame`이 있습니다. 어울리는 곳에는 실제 사진을
-  쓰고 같은 사진을 두 번 쓰지 않으며 [photo-set, photo-repeat, photo-upscale], 실제 아이콘은 자기
-  색으로, other에는 단색 바탕 [grounds], 장소는 서로 다른 구도 두 개와 글자 모먼트 하나를 뽑습니다.
-- **모션:** 모든 버튼, 링크, 링크 카드, 링크 사진이 포인터에 눈에 띄게 반응하고 기울어지는 것은
-  없습니다 [motion-layer, hover, hover-move, tilt]. 히어로는 로드할 때 한 번 등장합니다 [hero-enter].
-  뽑은 모먼트는 한두 개입니다 [moment-none]. 카드 루프는 2.5-4초에 한 바퀴 돕니다 [loop-cycle].
-  스크롤했다고 움직이는 것은 자기 섹션 안의 뽑은 모먼트(모든 업종)와 큰 장면(tech)뿐입니다
-  [scroll-linked, scroll-reveal, pinned: 그곳에서만 나와야 함]. 5초를 넘게 움직이는 것에는 일시정지
-  버튼이 있습니다 [loop-pause]. 동작 줄이기 설정에서는 모두 멈추고 숨겨진 것이 없습니다
-  [reduced-motion, hidden-content]. 라이브 컨텍스트는 네 개까지입니다 [webgl].
-- **연락처**는 규칙 9를 따릅니다 [street-number, postcode, coordinates, company-number,
-  phone-number]. Get directions는 도로명이 있을 때만, "See the area"는 구·동이 있을 때만 쓰고, 도시만
-  있으면 지도 링크가 없습니다 [map-link].
-- **키보드와 head:** 모든 컨트롤에 이름이 있고, 사진에 alt가 있고, 눈에 보이는 레이블이 있고, 제목은
-  한 단계씩 내려가고, 0보다 큰 tabindex가 없습니다. Tab은 건너뛰기 링크에 가장 먼저 닿고, 그 링이 즉시
-  보이며 헤더 밑에 가려지지 않습니다. 메뉴 버튼이 자기 상태를 말하고, lang, title, description, 공유
-  태그가 있습니다 [a11y-name, img-alt, field-label, heading-order, tabindex, skip-link, focus-ring,
-  focus-visible, focus-hidden, menu-toggle, lang, page-meta, share-meta].
-- **하나의 시스템:** 버튼 한 쌍, 카드 스타일 하나, 반경 스케일 하나, 링크 모양 하나
-  [button-styles, button-shape, card-family, card-layout, link-styles]. 상자 중첩은 두 겹까지
-  [nesting]. 제목 스케일 하나와 불러온 서체 [heading-scale, font-load]. 글자 대비 [text-contrast,
-  contrast].
-- **문구와 링크:** 제목은 사물의 이름을 말하고, 버튼은 동사와 목적어이며, 히어로 행동은 많아야 둘
-  [copy-headings, copy-buttons, copy-actions, action-count]. 같은 행동은 한 화면에 많아야 두 번
-  [action-repeat]. 제목의 회색 뒷부분은 별개의 문장 [run-on]. 사실 하나에 표현 하나 [fact-agree].
-  가정한 사실은 표시하고, 그것으로 영업 중이라는 줄을 쓰지 않습니다 [assumed, open-now]. 모든 링크가
-  연결되고, 양식이 전송되고, 확인 메시지는 실제로 전송된 뒤에만 나오며, 각 오류는 자기 필드 아래에
-  있습니다 [links, forms, form-send, form-fields]. 슬롭 단어, 상투 문구, 남은 흔적, 습관처럼 쓴 장치가
-  없고 고유한 목소리가 있습니다(copy-lint의 id: copy-residue, copy-slop-word, copy-stock-phrase,
-  copy-two-fragment, copy-virtue, ...; `copy-voice.md`).
-- **빠름:** `perf.mjs`에 FAIL 행이 없습니다(이미지 무게, 컨텍스트, 레이아웃 이동).
-- **820, 768, 390, 320:** 섹션이 자기 화면 수를 지킵니다 [section-height]. 폰에서는 섹션이 최소한 자기
-  화면 수만큼이고 담은 내용에 따라 늘어나므로, 아무것도 다른 것 위에 눕거나 고정 바 밑에 깔리지
-  않습니다 [collide]. 본문 밖의 모든 링크와 컨트롤은 높이가 44px입니다 [tap-size] (다른 대상이 8px
-  미만 거리에 있으면 FAIL). 320에서 화면 밖으로 나가는 것이 없고 [off-viewport], 거기서도 아무것도
-  다른 것 위에 눕지 않습니다 [collide]. 첫 화면은 온전히 끝나거나 분명한 블리드로 끝납니다
-  [fold-card] (`layout-v4.md`). 분할 레이아웃은 글이 먼저 쌓이고 반쯤 빈 행이 없습니다. 390에서는 한
-  열, 버튼은 전체 너비, 전체 화면 메뉴, 장소의 액션 바가 있습니다.
-- **눈으로 보기:** figma.com과 x.ai 프레임 옆에 놓아도 전문 기업 사이트로 읽힙니다. 기울거나, 어긋나거나,
-  잘리거나, 겹친 것이 없습니다. 히어로는 분위기가 아니라 본업입니다.
-
-## 6. 하지 않는 것
-
-- 스크롤하면 페이드인되는 카드, 행, 타일. 모든 섹션의 페이드인. 글자 패럴랙스. 스크롤 잭킹. 무작위
-  깜빡임.
-- 고객의 제품, 사람, 장소인 것처럼 내놓은 스톡 사진(대체 사진은 보고서에 대체 사진으로 올리며, 다른
-  제작자의 이름이나 로고와 함께 보여 주지 않습니다). 제품을 한 번도 보여 주지 않는 제품 페이지.
-- 실제 로고를 닮게 그린 그림. 지어낸 후기, 인용, 고객, 수치.
-- 페이지 자체 디자인의 보라색이나 라벤더색: 강조색, 바탕, 그라데이션, 효과 색, 틴트(실제 제3자
-  로고는 자기 색을 유지합니다, `icons.md`).
-- 레퍼런스 사이트의 코드, 문구, 사진, 시그니처 효과를 베끼는 것.
-- 검사를 통과시키려고 키트의 파일(`assets/`, `scripts/`)을 지우거나 고치는 것. 키트 파일을 지적하는
-  검사는 보고하고, 무엇이든 바꾼 뒤에는 페이지를 다시 검사합니다.
+- 스크롤 페이드인 남발, 글자 패럴랙스, 스크롤 잭킹, 무작위 깜빡임.
+- 스톡 사진을 고객 실제 제품·사람·장소처럼 꾸미는 것, 실제 로고를 닮게 그린 그림, 지어낸 후기·수치.
+- 페이지 자체 디자인의 보라색·라벤더색(제3자 실제 로고 색상은 유지).
+- 레퍼런스 사이트의 코드·문구·사진 베끼기, 검사를 우회하려고 키트 파일(`assets/`, `scripts/`)을 수정하는 것.
 
 ## 레퍼런스
 
-모두 `references/`에 있습니다. 3절이 각 자산에 필요한 레퍼런스를 알려 줍니다.
+모두 `references/`에 있습니다. 3절이 각 자산에 필요한 레퍼런스를 안내하고, 검사 ID별 상세 기준은 [references/checklist.md](references/checklist.md)에 있습니다.

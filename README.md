@@ -32,7 +32,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 
 스킬 폴더의 스크립트와 참고 자료도 함께 설치됩니다. 스킬에서 사용하는 외부 도구와 API 인증은 각 `SKILL.md`의 안내에 따라 별도로 준비해야 합니다.
 
-## 📂 스킬 목록 (총 43개)
+## 📂 스킬 목록 (총 41개)
 
 <details>
 <summary><strong>🛠️ 개발 워크플로우</strong></summary>
@@ -75,10 +75,9 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 | [report-notice-writing](report-notice-writing/) | 보고·공지·다른 팀 공유 문서를 쉬운 말로 — 참조 대신 풀어 쓰기, 요청은 평서문, 용어 풀기, 전후 예시 (자작) |
 | [to-spec](to-spec/) | 대화 컨텍스트를 구현 명세로 정리 |
 | [to-tickets](to-tickets/) | 계획/명세를 작업 가능한 티켓으로 분해 등록 |
-| [request-refactor-plan](request-refactor-plan/) | 리팩터링 계획 수립 및 GitHub 이슈 등록 |
 | [improve-codebase-architecture](improve-codebase-architecture/) | 코드베이스 아키텍처 개선 기회 탐색 |
 | [writing-for-agents](writing-for-agents/) | 에이전트가 따르기 쉬운 스킬과 지침 작성 |
-| [update-skills](update-skills/) | 월간 점검 시 외부 출처 스킬 최신화와 한국어 번역을 수행하고 최근 결과만 기록 (자작) |
+| [update-skills](update-skills/) | 월간 점검 시 외부 출처 스킬의 원본 변경과 로컬 버전을 비교해 선별 반영·번역하고 최근 결과만 기록 (자작) |
 | [html-work-report](html-work-report/) | 작업 시작 시 보고서 작성 여부와 변경 유형별 증거를 정하고, 완료 기준·증거·위험도·검수 전용 AI 결과를 담은 HTML 완료 보고서 작성 (자작) |
 | [supertonic-tts](supertonic-tts/) | Supertonic으로 한국어 WAV 합성, 음성용 대본 준비와 설치·로컬 API 사용 안내 (자작) |
 
@@ -89,7 +88,6 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 
 | 스킬 | 설명 |
 |------|------|
-| [grill-me](grill-me/) | 계획/디자인을 집요하게 인터뷰하여 의사결정 트리 해결 |
 | [grill-with-docs](grill-with-docs/) | 도메인 모델 기반 계획 검증 및 문서 업데이트 |
 | [grilling](grilling/) | 질문을 통해 계획의 미결정 사항을 구체화 |
 | [domain-modeling](domain-modeling/) | 도메인 언어와 설계 결정을 문서화 |
@@ -149,7 +147,7 @@ npx skills add mytory/mytory-skills --skill diagnosing-bugs -a codex -g
 
 | 출처 | 스킬 |
 |------|------|
-| [mattpocock/skills](https://github.com/mattpocock/skills) (21개, 원본 `c31e169`) | caveman, code-review, codebase-design, diagnosing-bugs, domain-modeling, edit-article, grill-me, grill-with-docs, grilling, handoff, improve-codebase-architecture, obsidian-vault, prototype, request-refactor-plan, setup-matt-pocock-skills, tdd, to-spec, to-tickets, triage, writing-for-agents, zoom-out. 원본에서 사라진 기존 5개(caveman, edit-article, obsidian-vault, request-refactor-plan, zoom-out)는 이전 번역을 유지 |
+| [mattpocock/skills](https://github.com/mattpocock/skills) (19개, 원본 `c31e169`) | caveman, code-review, codebase-design, diagnosing-bugs, domain-modeling, edit-article, grill-with-docs, grilling, handoff, improve-codebase-architecture, obsidian-vault, prototype, setup-matt-pocock-skills, tdd, to-spec, to-tickets, triage, writing-for-agents, zoom-out. 원본에서 사라진 4개(caveman, edit-article, obsidian-vault, zoom-out)는 로컬 유지·정비 |
 | [leonxlnx/taste-skill](https://github.com/leonxlnx/taste-skill) (원본 `952435f`) | design-taste-frontend |
 | [Leonxlnx/imagegen-skills](https://github.com/Leonxlnx/imagegen-skills) (원본 `beb16b0`) | image-to-code (taste-skill에서 이동, 본문 변경 없음) |
 | [vercel-labs/agent-browser](https://github.com/vercel-labs/agent-browser) (원본 `f5457ea`) | agent-browser |
