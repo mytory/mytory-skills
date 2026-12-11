@@ -90,9 +90,10 @@
   .video-seek { padding:0; border:0; background:none; color:var(--accent); font:inherit; text-align:left; text-decoration:underline; text-underline-offset:3px; cursor:pointer; }
   .video-seek:focus-visible { outline:3px solid var(--accent); outline-offset:3px; border-radius:2px; }
 
-  /* 스크린샷 */
+  /* 스크린샷·도표 */
   figure { margin:16px 0 24px; }
   main figure img { display:block; width:100%; height:auto; aspect-ratio:16/10; object-fit:contain; background:var(--soft); border:1px solid var(--line); border-radius:6px; }
+  main figure svg { display:block; max-width:100%; height:auto; }
   figcaption { margin-top:6px; color:var(--muted); font-size:.95rem; }
   .grid2 { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:20px; }
 
@@ -217,7 +218,7 @@
 </ul>
 </section>
 
-<!-- 구현 내용: 기능마다 h3. 입력→주요 처리→결과와 그 방식을 택한 이유를 2~4문장. 핵심 스크린샷만 보이게 두고 보조 스크린샷은 접는다. -->
+<!-- 구현 내용: 기능마다 h3. 입력→주요 처리→결과와 그 방식을 택한 이유를 2~4문장. 흐름·구조·수치 비교처럼 그림이 이해를 돕는 곳은 인라인 SVG나 Mermaid.js 도표로 시각화한다. 핵심 스크린샷만 보이게 두고 보조 스크린샷은 접는다. -->
 <section id="implementation">
 <h2>구현 내용</h2>
 <h3>{{기능명}} — <code>{{URL 또는 진입점}}</code></h3>
