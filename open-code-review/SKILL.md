@@ -197,7 +197,7 @@ ocr config provider
 ```bash
 ocr config set llm.url https://api.anthropic.com/v1/messages
 ocr config set llm.auth_token <api-key>
-ocr config set llm.model claude-opus-4-6
+ocr config set llm.model <model-id>  # 사용할 모델은 사용자가 정한다
 ocr config set llm.use_anthropic true
 ```
 
